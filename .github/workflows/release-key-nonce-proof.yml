@@ -1,0 +1,566 @@
+# Lantern release key nonce proof — the manually dispatched proof that the reviewed credential path
+# works, taken WITHOUT signing anything that could ever become a release.
+#
+# ─────────────────────────────────────────────────────────────────────────────────────────────────
+# THIS FILE IS INERT WHERE IT LIVES. It is authored in the private source repository as part of a
+# reviewed bootstrap package (deploy/release-repo-bootstrap) and is NOT at that repository's
+# .github/workflows path, so nothing here runs, is scheduled, or can be triggered from there. It is
+# the exact bytes a separately authorized live step would install in the public
+# clarkdickens/lantern-releases repository. Installing it is a push, and this package performs none.
+# ─────────────────────────────────────────────────────────────────────────────────────────────────
+#
+# WHY IT EXISTS (DISC-110). The signing workflow beside this one is the only way to reach the release
+# key, and its dispatch inputs are release-specific: it refuses unless prepared release material
+# reproduces a Product Owner-approved digest. No such material exists, so there was nothing to
+# dispatch that exercised the credential path WITHOUT also attempting a real release signature.
+#
+# WHAT IT SIGNS. Exactly one 32-byte nonce from the runner's CSPRNG, chosen in this run and gone with
+# it. That can never be a release: Lantern's verifier binds a signature to a canonical manifest whose
+# schema, release version, key id and artifact digests it re-reads. The structure enforces it too —
+# this workflow takes NO INPUTS, declares no `contents` scope, checks nothing out, and refuses to run
+# if its workspace holds any file at all.
+#
+# THE ORDER IS THE CONTROL, as in the signing workflow: the protected-environment contract, the key
+# binding and the run's own OIDC claims are all established BEFORE any credential is resolved.
+#
+# WHAT IT MUST NEVER BE REPORTED AS DOING. It does not populate the trust root — the public key it
+# prints is EVIDENCE, and pinning one is a separate, separately authorized package. It signs,
+# prepares, publishes, tags and points at no release, and holds no write scope that could. It
+# establishes no SLSA level and produces no attestation. It says nothing about determinism: repeat
+# ECDSA signing is not byte-deterministic, so a second proof over a second nonce producing different
+# bytes is the expected result.
+
+name: Release key nonce proof
+
+# No inputs, deliberately. There is nothing to point this run at.
+on:
+  workflow_dispatch:
+
+# Two, and no more — strictly fewer than the signing workflow, and the difference is the point.
+#   id-token: write  — the ONLY way to obtain the OIDC token; it grants nothing else.
+#   actions: read    — reading the environment's protection rules. GitHub's REST documentation for
+#                      `GET /repos/{owner}/{repo}/environments/{environment_name}` requires the
+#                      Actions repository permission; `contents: read` does NOT grant it.
+# `contents: read` is DELIBERATELY ABSENT: a workspace holding no repository content is a stronger
+# statement than a promise not to sign what is in it. Also absent — packages, deployments,
+# pull-requests, issues, and every write scope other than id-token.
+permissions:
+  actions: read
+  id-token: write
+
+# The SAME concurrency group as the signing workflow: only one run at a time may ask this key for
+# anything, and never cancelled mid-flight, because a cancelled run that had already obtained a
+# signature would leave a key operation nobody recorded.
+concurrency:
+  group: lantern-release-signing
+  cancel-in-progress: false
+
+jobs:
+  nonce-proof:
+    runs-on: ubuntu-latest
+
+    # THE HUMAN GATE, and the reason this run exists. Because self-review is prevented, the
+    # dispatcher must not be the approver — a collaborator dispatches and the required reviewer
+    # approves. That split is the design being exercised, not a limitation being worked around.
+    environment: release-signing
+
+    steps:
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      # 1. The environment protection contract. FAIL CLOSED.
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      - name: Refuse unless this run is inside the reviewed, protected environment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_REPOSITORY: ${{ vars.LANTERN_EXPECTED_REPOSITORY }}
+          EXPECTED_REPOSITORY_ID: ${{ vars.LANTERN_EXPECTED_REPOSITORY_ID }}
+          EXPECTED_REPOSITORY_OWNER_ID: ${{ vars.LANTERN_EXPECTED_REPOSITORY_OWNER_ID }}
+          EXPECTED_ENVIRONMENT: ${{ vars.LANTERN_EXPECTED_ENVIRONMENT }}
+          REQUIRED_REVIEWER: ${{ vars.LANTERN_REQUIRED_REVIEWER }}
+          OBSERVED_REPOSITORY: ${{ github.repository }}
+          OBSERVED_REPOSITORY_ID: ${{ github.repository_id }}
+          OBSERVED_REPOSITORY_OWNER_ID: ${{ github.repository_owner_id }}
+          API: ${{ github.api_url }}
+        run: |
+          set -euo pipefail
+
+          # An UNSET variable is a refusal, not a default: a run that carried on with an empty
+          # expected repository id would be checking nothing while looking like it checked something.
+          for name in EXPECTED_REPOSITORY EXPECTED_REPOSITORY_ID EXPECTED_REPOSITORY_OWNER_ID \
+                      EXPECTED_ENVIRONMENT REQUIRED_REVIEWER; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Repository variable LANTERN_${name} is not set. This workflow refuses to"
+              echo "::error::ask the release key for anything without the contract it is pinned to."
+              exit 1
+            fi
+          done
+
+          # Names can be renamed and namespaces can be recycled; GitHub's numeric ids cannot.
+          [ "$OBSERVED_REPOSITORY" = "$EXPECTED_REPOSITORY" ] || {
+            echo "::error::Running in '$OBSERVED_REPOSITORY', pinned to '$EXPECTED_REPOSITORY'."; exit 1; }
+          [ "$OBSERVED_REPOSITORY_ID" = "$EXPECTED_REPOSITORY_ID" ] || {
+            echo "::error::Repository id '$OBSERVED_REPOSITORY_ID' is not the pinned immutable id."; exit 1; }
+          [ "$OBSERVED_REPOSITORY_OWNER_ID" = "$EXPECTED_REPOSITORY_OWNER_ID" ] || {
+            echo "::error::Owner id '$OBSERVED_REPOSITORY_OWNER_ID' is not the pinned immutable id."; exit 1; }
+          [ "$EXPECTED_ENVIRONMENT" = "release-signing" ] || {
+            echo "::error::The approved protected environment is 'release-signing'."; exit 1; }
+
+          # This read needs the workflow's `actions: read` permission. A contract that cannot be READ
+          # cannot be established, and a run that cannot establish it must refuse rather than proceed
+          # and note it.
+          curl -sS --fail-with-body \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "${API}/repos/${OBSERVED_REPOSITORY}/environments/${EXPECTED_ENVIRONMENT}" \
+            > "${RUNNER_TEMP}/environment.json"
+
+          python3 - "${RUNNER_TEMP}/environment.json" "$REQUIRED_REVIEWER" \
+                    "${RUNNER_TEMP}/protection.json" <<'PY'
+          import json, sys
+
+          environment = json.load(open(sys.argv[1]))
+          reviewer = sys.argv[2]
+
+          rules = [r for r in environment.get("protection_rules", [])
+                   if r.get("type") == "required_reviewers"]
+
+          if not rules:
+              sys.exit("REFUSED: the environment has no required-reviewers protection rule.")
+
+          rule = rules[0]
+
+          if rule.get("prevent_self_review") is not True:
+              sys.exit("REFUSED: self-review is not prevented on this environment.")
+
+          if environment.get("can_admins_bypass") is not False:
+              sys.exit("REFUSED: administrator bypass is not disabled on this environment.")
+
+          named = {str(who[key])
+                   for entry in rule.get("reviewers", [])
+                   for who in [entry.get("reviewer") or {}]
+                   for key in ("login", "slug", "name") if who.get(key)}
+
+          # SOLE reviewer, not merely a member of the set. An extra reviewer is an extra person who
+          # could approve a key operation, and this run must not be the one that normalises that.
+          if named != {reviewer}:
+              sys.exit(f"REFUSED: the reviewers are {sorted(named)}, pinned to exactly ['{reviewer}'].")
+
+          # Carried forward as evidence: four facts, and nothing else from the payload. A reviewer
+          # LOGIN is a public GitHub identity, not a secret.
+          json.dump({"requiredReviewersRulePresent": True, "preventSelfReview": True,
+                     "canAdminsBypass": False, "requiredReviewers": sorted(named)},
+                    open(sys.argv[3], "w"), indent=2, sort_keys=True)
+
+          print(f"Protected: sole reviewer '{reviewer}', self-review prevented, admin bypass disabled.")
+          PY
+
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      # 2. The key binding, and the fact that there is nothing else here to sign. FAIL CLOSED.
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      - name: Refuse unless the key is the pinned versioned one and the workspace is empty
+        env:
+          TENANT_ID: ${{ vars.LANTERN_AZURE_TENANT_ID }}
+          CLIENT_ID: ${{ vars.LANTERN_AZURE_CLIENT_ID }}
+          KEY_ID: ${{ vars.LANTERN_RELEASE_KEY_ID }}
+          KEY_URI: ${{ vars.LANTERN_RELEASE_KEY_VERSIONED_URI }}
+        run: |
+          set -euo pipefail
+
+          for name in TENANT_ID CLIENT_ID KEY_ID KEY_URI; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Repository variable LANTERN_${name} is not set. Refusing."; exit 1
+            fi
+          done
+
+          # The IMMUTABLE VERSIONED identifier, required. A version-less identifier resolves to
+          # whatever version is current, and the trust root pins one public key. Two variables that
+          # disagree is the state in which a run signs with a key nobody reviewed.
+          python3 - "$KEY_ID" "$KEY_URI" <<'PY'
+          import sys
+          from urllib.parse import urlparse
+
+          key_id, key_uri = sys.argv[1:3]
+          uri = urlparse(key_uri)
+          parts = [p for p in uri.path.split("/") if p]
+
+          if uri.scheme != "https" or len(parts) != 3 or parts[0] != "keys":
+              sys.exit("REFUSED: LANTERN_RELEASE_KEY_VERSIONED_URI must be "
+                       "https://VAULT.vault.azure.net/keys/NAME/VERSION.")
+
+          if not (uri.hostname or "").endswith(".vault.azure.net"):
+              sys.exit("REFUSED: the key identifier does not name an Azure Key Vault host.")
+
+          if parts[1] != key_id:
+              sys.exit(f"REFUSED: the key identifier names '{parts[1]}' "
+                       f"and LANTERN_RELEASE_KEY_ID is '{key_id}'.")
+
+          print(f"Key binding verified: '{key_id}', at one exact version.")
+          PY
+
+          # NOTHING IS CHECKED OUT — this workflow declares no `contents` scope and runs no checkout.
+          # Asserted rather than assumed: if a future edit ever added a checkout, it fails here, in
+          # the run, rather than in a diff nobody re-read.
+          if [ -n "$(find "${GITHUB_WORKSPACE}" -mindepth 1 | head -5)" ]; then
+            echo "::error::The workspace is not empty. This proof signs a nonce and nothing else."
+            exit 1
+          fi
+
+          echo "Workspace empty: nothing on this machine to sign but a nonce."
+
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      # 3. One disposable nonce, from the runner's CSPRNG.
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      - name: Choose one disposable nonce
+        run: |
+          set -euo pipefail
+
+          python3 - "${RUNNER_TEMP}/nonce.bin" "${RUNNER_TEMP}/nonce-digest.bin" <<'PY'
+          import hashlib, os, sys
+
+          # `os.urandom` is the operating system's CSPRNG, and is spelled that way rather than through
+          # Python's `secrets` module ON PURPOSE: this repository sweeps its workflows for a
+          # stored-secret reference, and that module's helper is spelled exactly like one. The fix for
+          # a false positive in a security guard is never a carve-out in the guard.
+          nonce = os.urandom(32)
+
+          if len(nonce) != 32 or nonce == bytes(32):
+              sys.exit(f"REFUSED: the CSPRNG returned {len(nonce)} bytes unusable as a nonce.")
+
+          open(sys.argv[1], "wb").write(nonce)
+          open(sys.argv[2], "wb").write(hashlib.sha256(nonce).digest())
+
+          print("One 32-byte nonce chosen. Its SHA-256 is the only value that will be sent to sign.")
+          PY
+
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      # 4. The token, and its own claims checked before it is sent anywhere (DISC-108).
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      - name: Obtain an OIDC token and refuse it unless its subject is the pinned one
+        env:
+          EXPECTED_REPOSITORY_ID: ${{ vars.LANTERN_EXPECTED_REPOSITORY_ID }}
+          EXPECTED_REPOSITORY_OWNER_ID: ${{ vars.LANTERN_EXPECTED_REPOSITORY_OWNER_ID }}
+          EXPECTED_ENVIRONMENT: ${{ vars.LANTERN_EXPECTED_ENVIRONMENT }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+
+          audience='api://AzureADTokenExchange'
+
+          token="$(curl -sS --fail-with-body \
+            -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "$audience")" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])')"
+
+          # Masked before anything else can echo it. A federated token is short-lived and audience
+          # bound, and it is still a bearer credential.
+          echo "::add-mask::$token"
+          printf '%s' "$token" > "${RUNNER_TEMP}/oidc.jwt"
+
+          repository_name="$(printf '%s' "${GITHUB_REPOSITORY}" | cut -d/ -f2)"
+          expected_subject="repo:${OWNER}@${EXPECTED_REPOSITORY_OWNER_ID}/${repository_name}@${EXPECTED_REPOSITORY_ID}:environment:${EXPECTED_ENVIRONMENT}"
+
+          python3 - "${RUNNER_TEMP}/oidc.jwt" "$expected_subject" "$audience" "$EXPECTED_ENVIRONMENT" \
+                    "${RUNNER_TEMP}/token-claims.json" <<'PY'
+          import base64, json, sys
+
+          token = open(sys.argv[1]).read()
+          expected_subject, expected_audience, expected_environment = sys.argv[2:5]
+          payload = token.split(".")[1]
+          payload += "=" * (-len(payload) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+
+          # The immutable subject form. A repository created after 2026-07-15 carries owner and
+          # repository ids inside `sub`; if this token's subject is the older name-only form, the
+          # binding is weaker than the one that was reviewed and this run refuses rather than
+          # proceeding with it.
+          if claims.get("sub") != expected_subject:
+              sys.exit(f"REFUSED: subject is {claims.get('sub')!r}, pinned to {expected_subject!r}.")
+
+          audiences = claims.get("aud")
+          audiences = audiences if isinstance(audiences, list) else [audiences]
+          if expected_audience not in audiences:
+              sys.exit(f"REFUSED: audience is {audiences!r}.")
+
+          # Subject/environment disagreement, checked as its own failure: a token whose environment
+          # claim is not the approved environment cannot have come through the reviewed gate.
+          if claims.get("environment") != expected_environment:
+              sys.exit(f"REFUSED: environment claim is {claims.get('environment')!r}.")
+
+          if claims.get("iss") != "https://token.actions.githubusercontent.com":
+              sys.exit(f"REFUSED: issuer is {claims.get('iss')!r}.")
+
+          # THE DISC-108 EVIDENCE, and only that: an explicit allow-list of five claims, all of them
+          # non-secret facts about a public repository. The token, its signature and every claim not
+          # named here are left behind on purpose.
+          json.dump({name: claims.get(name)
+                     for name in ("sub", "aud", "iss", "environment", "job_workflow_ref")},
+                    open(sys.argv[5], "w"), indent=2, sort_keys=True)
+
+          print(f"OIDC subject verified: {expected_subject}")
+          PY
+
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      # 5. One key, one nonce digest, one signature.
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      - name: Exchange the token and ask ONE key to sign ONE nonce digest
+        env:
+          TENANT_ID: ${{ vars.LANTERN_AZURE_TENANT_ID }}
+          CLIENT_ID: ${{ vars.LANTERN_AZURE_CLIENT_ID }}
+          KEY_URI: ${{ vars.LANTERN_RELEASE_KEY_VERSIONED_URI }}
+        run: |
+          set -euo pipefail
+
+          assertion="$(cat "${RUNNER_TEMP}/oidc.jwt")"
+          echo "::add-mask::$assertion"
+
+          access_token="$(curl -sS --fail-with-body \
+            -X POST "https://login.microsoftonline.com/${TENANT_ID}/oauth2/v2.0/token" \
+            -H 'Content-Type: application/x-www-form-urlencoded' \
+            --data-urlencode "client_id=${CLIENT_ID}" \
+            --data-urlencode 'scope=https://vault.azure.net/.default' \
+            --data-urlencode 'grant_type=client_credentials' \
+            --data-urlencode 'client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer' \
+            --data-urlencode "client_assertion=${assertion}" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')"
+
+          echo "::add-mask::$access_token"
+
+          # The public half, read with the `keys/read` half of the reviewed role.
+          curl -sS --fail-with-body \
+            "${KEY_URI}?api-version=7.4" \
+            -H "Authorization: Bearer ${access_token}" \
+            > "${RUNNER_TEMP}/public-key.json"
+
+          # Key Vault signs a SUPPLIED DIGEST and does not hash for its caller, so what crosses this
+          # boundary is 32 bytes of digest over 32 bytes of randomness — and the digest is re-derived
+          # from the nonce here, so it cannot be something else written to that path earlier.
+          digest_b64url="$(python3 -c '
+          import base64, hashlib, sys
+          digest = hashlib.sha256(open(sys.argv[1], "rb").read()).digest()
+          if digest != open(sys.argv[2], "rb").read():
+              sys.exit("REFUSED: the digest on disk is not the digest of the nonce on disk.")
+          print(base64.urlsafe_b64encode(digest).decode().rstrip("="))
+          ' "${RUNNER_TEMP}/nonce.bin" "${RUNNER_TEMP}/nonce-digest.bin")"
+
+          curl -sS --fail-with-body \
+            -D "${RUNNER_TEMP}/sign-headers.txt" \
+            -X POST "${KEY_URI}/sign?api-version=7.4" \
+            -H "Authorization: Bearer ${access_token}" \
+            -H 'Content-Type: application/json' \
+            -d "{\"alg\":\"ES256\",\"value\":\"${digest_b64url}\"}" \
+            > "${RUNNER_TEMP}/sign-response.json"
+
+          python3 - "${RUNNER_TEMP}/sign-response.json" "$KEY_URI" \
+                    "${RUNNER_TEMP}/sign-headers.txt" "${RUNNER_TEMP}/nonce-signature.bin" \
+                    "${RUNNER_TEMP}/request-id.txt" <<'PY'
+          import base64, json, sys
+
+          response = json.load(open(sys.argv[1]))
+          expected_kid = sys.argv[2]
+
+          # The vault must have used the EXACT key version that was asked for. A `kid` naming another
+          # version would mean the signature verifies under a public key nobody pinned.
+          if response.get("kid") != expected_kid:
+              sys.exit(f"REFUSED: the vault signed with {response.get('kid')!r}, not {expected_kid!r}.")
+
+          value = response["value"]
+          value += "=" * (-len(value) % 4)
+          signature = base64.urlsafe_b64decode(value)
+
+          # IEEE P1363 R || S, exactly 64 bytes. A DER-encoded pair of the same signature is 70-72
+          # bytes; it is refused on length rather than re-encoded into something that would verify.
+          if len(signature) != 64:
+              sys.exit(f"REFUSED: the vault returned {len(signature)} signature bytes, not 64.")
+
+          open(sys.argv[4], "wb").write(signature)
+
+          # The vault's own request id, so the key operation can be found in the trust workspace's
+          # audit trail from outside this run. It identifies a request, not a caller.
+          request_id = ""
+          for line in open(sys.argv[3], errors="replace"):
+              name, _, header = line.partition(":")
+              if name.strip().lower() == "x-ms-request-id":
+                  request_id = header.strip()
+
+          open(sys.argv[5], "w").write(request_id + "\n")
+
+          print(f"Signed: 64 bytes of IEEE P1363 R || S, Key Vault request id {request_id or '(none)'}.")
+          PY
+
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      # 6. An INDEPENDENT implementation verifies it — and a control proves that verification can
+      #    fail. Without the control, this step would prove only that OpenSSL says yes to things.
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      - name: Verify with OpenSSL, and prove the verification can fail
+        run: |
+          set -euo pipefail
+
+          openssl version
+
+          # The public key, rebuilt as a PEM from the vault's JWK. The fixed prefix is the DER
+          # SubjectPublicKeyInfo header for an uncompressed EC point on P-256.
+          python3 - "${RUNNER_TEMP}/public-key.json" "${RUNNER_TEMP}/public-key.pem" \
+                    "${RUNNER_TEMP}/public-key.txt" <<'PY'
+          import base64, json, sys, textwrap
+
+          key = json.load(open(sys.argv[1]))["key"]
+
+          if key.get("kty") not in ("EC", "EC-HSM"):
+              sys.exit(f"REFUSED: the key type is {key.get('kty')!r}.")
+
+          if key.get("crv") != "P-256":
+              sys.exit(f"REFUSED: the curve is {key.get('crv')!r}, and ES256 is defined over P-256.")
+
+          def coordinate(name):
+              value = base64.urlsafe_b64decode(key[name] + "=" * (-len(key[name]) % 4))
+              if len(value) != 32:
+                  sys.exit(f"REFUSED: coordinate {name} is {len(value)} bytes, not 32.")
+              return value
+
+          spki = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200") \
+              + b"\x04" + coordinate("x") + coordinate("y")
+          encoded = base64.b64encode(spki).decode()
+
+          open(sys.argv[2], "w").write(
+              "-----BEGIN PUBLIC KEY-----\n" + "\n".join(textwrap.wrap(encoded, 64))
+              + "\n-----END PUBLIC KEY-----\n")
+
+          # Kept as evidence: a PUBLIC key and the key id it came from. Publishing it is NOT pinning
+          # it — the trust root is populated by a separate, separately authorized package.
+          open(sys.argv[3], "w").write(
+              f"kid={key.get('kid')}\nkty={key['kty']}\ncrv={key['crv']}\nspkiBase64={encoded}\n")
+
+          print(f"Public key rebuilt from the vault's JWK: {key.get('kid')}")
+          PY
+
+          # R || S to DER, because OpenSSL verifies DER-encoded ECDSA signatures. The same 64 bytes,
+          # re-encoded — not a different signature.
+          python3 - "${RUNNER_TEMP}/nonce-signature.bin" "${RUNNER_TEMP}/nonce-signature.der" <<'PY'
+          import sys
+
+          raw = open(sys.argv[1], "rb").read()
+
+          def integer(value):
+              trimmed = value.lstrip(b"\x00") or b"\x00"
+              if trimmed[0] & 0x80:
+                  trimmed = b"\x00" + trimmed
+              return b"\x02" + bytes([len(trimmed)]) + trimmed
+
+          body = integer(raw[:32]) + integer(raw[32:])
+          open(sys.argv[2], "wb").write(b"\x30" + bytes([len(body)]) + body)
+          PY
+
+          # THE GUARD. An implementation that never touched this key verifies the same 64 bytes over
+          # the same digest with the same public half.
+          openssl pkeyutl -verify \
+            -pubin -inkey "${RUNNER_TEMP}/public-key.pem" \
+            -sigfile "${RUNNER_TEMP}/nonce-signature.der" \
+            -in "${RUNNER_TEMP}/nonce-digest.bin"
+
+          # THE CONTROL. One flipped bit in the nonce must make that same verification FAIL. Without
+          # it, a verifier that had stopped verifying would pass forever.
+          python3 - "${RUNNER_TEMP}/nonce.bin" "${RUNNER_TEMP}/mutated-digest.bin" <<'PY'
+          import hashlib, sys
+
+          nonce = bytearray(open(sys.argv[1], "rb").read())
+          nonce[0] ^= 0x01
+          open(sys.argv[2], "wb").write(hashlib.sha256(bytes(nonce)).digest())
+          PY
+
+          if openssl pkeyutl -verify \
+              -pubin -inkey "${RUNNER_TEMP}/public-key.pem" \
+              -sigfile "${RUNNER_TEMP}/nonce-signature.der" \
+              -in "${RUNNER_TEMP}/mutated-digest.bin" >/dev/null 2>&1; then
+            echo "::error::A one-bit mutation of the nonce still verified. The verification above"
+            echo "::error::proved nothing, and no conclusion may be drawn from this run."
+            exit 1
+          fi
+
+          echo "OpenSSL verified the signature, and a one-bit mutation fails the same verification."
+
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      # 7. The evidence — the smallest non-secret set that lets someone off this runner re-verify the
+      #    signature, re-read the OIDC claims and find the key operation in the audit trail.
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      - name: Assemble the non-secret evidence
+        env:
+          KEY_URI: ${{ vars.LANTERN_RELEASE_KEY_VERSIONED_URI }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p "${RUNNER_TEMP}/evidence"
+
+          python3 - "${RUNNER_TEMP}" "${RUNNER_TEMP}/evidence/nonce-proof.json" <<'PY'
+          import base64, json, os, sys
+
+          temp, out = sys.argv[1:3]
+
+          def read(name, mode="rb"):
+              with open(os.path.join(temp, name), mode) as handle:
+                  return handle.read()
+
+          nonce = read("nonce.bin")
+          signature = read("nonce-signature.bin")
+          public_key = dict(
+              line.split("=", 1) for line in read("public-key.txt", "r").strip().splitlines())
+
+          json.dump({
+              "schemaVersion": "lantern.release-key-nonce-proof/1",
+              "whatThisIs":
+                  "One disposable nonce, signed once by the pinned release key through the reviewed "
+                  "protected environment. It is EVIDENCE that the credential path works. It is not a "
+                  "release, not a trust-root population, not an attestation and not a determinism "
+                  "claim.",
+              "run": {
+                  "repository": os.environ["REPOSITORY"],
+                  "runId": os.environ["RUN_ID"],
+                  "runAttempt": os.environ["RUN_ATTEMPT"],
+              },
+              "environmentProtection": json.loads(read("protection.json", "r")),
+              "oidcClaims": json.loads(read("token-claims.json", "r")),
+              "signedValue": {"nonceHex": nonce.hex(), "algorithm": "ES256"},
+              "signature": {
+                  "encoding": "IEEE P1363 R || S",
+                  "base64": base64.b64encode(signature).decode(),
+                  "keyIdentifier": os.environ["KEY_URI"],
+                  "keyVaultRequestId": read("request-id.txt", "r").strip(),
+              },
+              "publicKey": public_key,
+              "independentVerification": {
+                  "implementation": "OpenSSL, against the public key rebuilt from the vault's JWK",
+                  "result": "verified",
+                  "control": "a one-bit mutation of the nonce failed the same verification",
+              },
+          }, open(out, "w"), indent=2, sort_keys=True)
+
+          print(f"Evidence written: {out}")
+          PY
+
+          # NOTHING TOKEN-SHAPED LEAVES. A JWT is three base64url segments and always begins `eyJ`;
+          # the Entra access token and the OIDC assertion both match. This is the last thing between
+          # the evidence and a public artifact.
+          if grep -qE 'eyJ[A-Za-z0-9_-]{10,}' "${RUNNER_TEMP}/evidence/nonce-proof.json"; then
+            echo "::error::The evidence contains token-shaped text. Refusing to publish it."
+            exit 1
+          fi
+
+          # The control: the same detector finds one when there is one.
+          if ! printf 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9\n' | grep -qE 'eyJ[A-Za-z0-9_-]{10,}'; then
+            echo "::error::The token sweep matches nothing, so the check above proved nothing."
+            exit 1
+          fi
+
+          echo "Evidence swept: no token-shaped text."
+
+      # The evidence leaves as an artifact and NOTHING ELSE HAPPENS HERE. No release, no tag, no
+      # draft, no pointer, no trust-root change — this workflow holds no scope that could.
+      - name: Keep the evidence — and publish nothing
+        uses: actions/upload-artifact@v7
+        with:
+          name: lantern-release-key-nonce-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/nonce-proof.json
+          if-no-files-found: error
+          retention-days: 30
