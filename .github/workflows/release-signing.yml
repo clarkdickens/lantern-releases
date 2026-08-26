@@ -1,0 +1,448 @@
+# Lantern release signing — the protected-environment signing workflow.
+#
+# ─────────────────────────────────────────────────────────────────────────────────────────────────
+# THIS FILE IS INERT WHERE IT LIVES. It is authored in the private source repository as part of a
+# reviewed bootstrap package (deploy/release-repo-bootstrap) and is NOT at that repository's
+# .github/workflows path, so nothing here runs, is scheduled, or can be triggered from there. It is
+# the exact bytes a separately authorized live task would install in the public
+# clarkdickens/lantern-releases repository. That repository does not exist; creating or configuring
+# it is not authorized by this package.
+# ─────────────────────────────────────────────────────────────────────────────────────────────────
+#
+# WHAT IT DOES, IN ORDER, AND WHY THE ORDER IS THE CONTROL (decisions U2, U6, V5):
+#
+#   1. Establishes that its environment is PROTECTED — required reviewer present, self-review
+#      prevented, administrator bypass disabled — and that it is running in the exact repository the
+#      Azure federated credential is pinned to, by GitHub's IMMUTABLE numeric ids rather than by
+#      names that can be renamed or recycled. If it cannot establish any of that, it REFUSES. It
+#      does not sign and note it.
+#   2. Independently verifies the canonical unsigned material, every bound artifact digest, and the
+#      exact Product Owner-approved digest — from the bytes on disk, not from anything the producing
+#      workflow asserted. Transport is never authority.
+#   3. Requests an OIDC token and CHECKS ITS OWN SUBJECT AND AUDIENCE before sending it anywhere: a
+#      token whose `sub` is not the pinned immutable subject, or whose `environment` claim is not the
+#      approved environment, is discarded rather than exchanged.
+#   4. Only then exchanges it for an Azure token and asks ONE named key to sign ONE digest.
+#
+# Steps 1-3 all complete before any credential is resolved. That is the whole point of the ordering:
+# a run that should not be signing never gets far enough to hold anything that could sign.
+#
+# WHAT IT CANNOT DO. It holds no private key and no long-lived secret — the only `secrets.` reference
+# in this file is GitHub's own automatic GITHUB_TOKEN, and every other value it needs is a non-secret
+# repository VARIABLE. It does not publish, tag, release, push an image or advance a pointer: it
+# produces a detached signature as a workflow artifact and stops. Publication is a separate act
+# (T4, U6) and is deliberately not collapsible into this one.
+#
+# WHAT MUST NEVER BE CLAIMED OF IT. Signing here does not establish any SLSA level, and nothing this
+# workflow produces is an attestation. Repeat ECDSA signing is NOT byte-deterministic; what is
+# reproducible is the UNSIGNED material this workflow verifies before it asks for a signature.
+
+name: Release signing
+
+on:
+  workflow_dispatch:
+    inputs:
+      release-version:
+        description: The release version this signature is for, as YY.MM.DD.N.
+        required: true
+        type: string
+      approved-digest-to-sign:
+        description: >-
+          The exact digest the Product Owner approved, as sha256:<64 hex>. This is the value matched
+          three ways (decision U6); a run whose material does not produce it refuses.
+        required: true
+        type: string
+      material-path:
+        description: >-
+          Path, within this repository, of the prepared UNSIGNED release material — the directory
+          holding signing-request/ and bundle/.
+        required: true
+        type: string
+
+# Least privilege at the workflow level, so no job can quietly acquire more.
+#   id-token: write  — the ONLY way to obtain the OIDC token; it grants nothing else.
+#   contents: read   — checking out the repository and reading the unsigned release material.
+#   actions: read    — reading the environment's protection rules. GitHub's REST documentation for
+#                     `GET /repos/{owner}/{repo}/environments/{environment_name}` requires the
+#                     **Actions repository permission (read)**; `contents: read` does NOT grant it.
+#                     Without this the protection read fails, and step 1 then REFUSES to sign — which
+#                     is the correct failure, and is exactly why the permission is granted explicitly
+#                     rather than left to be discovered live.
+# Deliberately absent: packages, deployments, pull-requests, issues, and EVERY write scope other than
+# id-token. This workflow publishes nothing.
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+
+# One signing run at a time, and never cancelled mid-flight: a cancelled run that had already
+# obtained a signature would leave a signature nobody recorded.
+concurrency:
+  group: lantern-release-signing
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+
+    # THE HUMAN GATE. The environment carries the required-reviewer rule; GitHub holds the run here
+    # until a reviewer approves, and the OIDC subject issued to this job carries the environment
+    # name, which is what the Azure federated credential is pinned to. Both halves are checked below
+    # rather than assumed — the declaration alone does not prove the environment is protected.
+    environment: release-signing
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      # 1. The environment protection contract. FAIL CLOSED.
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      - name: Refuse unless this run is inside the reviewed, protected environment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_REPOSITORY: ${{ vars.LANTERN_EXPECTED_REPOSITORY }}
+          EXPECTED_REPOSITORY_ID: ${{ vars.LANTERN_EXPECTED_REPOSITORY_ID }}
+          EXPECTED_REPOSITORY_OWNER_ID: ${{ vars.LANTERN_EXPECTED_REPOSITORY_OWNER_ID }}
+          EXPECTED_ENVIRONMENT: ${{ vars.LANTERN_EXPECTED_ENVIRONMENT }}
+          REQUIRED_REVIEWER: ${{ vars.LANTERN_REQUIRED_REVIEWER }}
+          OBSERVED_REPOSITORY: ${{ github.repository }}
+          OBSERVED_REPOSITORY_ID: ${{ github.repository_id }}
+          OBSERVED_REPOSITORY_OWNER_ID: ${{ github.repository_owner_id }}
+          API: ${{ github.api_url }}
+        run: |
+          set -euo pipefail
+
+          # Every one of these is a non-secret identifier resolved live and recorded. An UNSET
+          # variable is a refusal, not a default: a workflow that carried on with an empty expected
+          # repository id would be checking nothing while looking like it checked something.
+          for name in EXPECTED_REPOSITORY EXPECTED_REPOSITORY_ID EXPECTED_REPOSITORY_OWNER_ID \
+                      EXPECTED_ENVIRONMENT REQUIRED_REVIEWER; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Repository variable LANTERN_${name} is not set. This workflow refuses to"
+              echo "::error::sign without the identity and approval contract it is pinned to."
+              exit 1
+            fi
+          done
+
+          # Names can be renamed and namespaces can be recycled; GitHub's numeric ids cannot. Both
+          # are checked, because a mismatch in either direction means this is not the repository the
+          # Azure federated credential was reviewed for.
+          [ "$OBSERVED_REPOSITORY" = "$EXPECTED_REPOSITORY" ] || {
+            echo "::error::Running in '$OBSERVED_REPOSITORY', pinned to '$EXPECTED_REPOSITORY'."; exit 1; }
+          [ "$OBSERVED_REPOSITORY_ID" = "$EXPECTED_REPOSITORY_ID" ] || {
+            echo "::error::Repository id '$OBSERVED_REPOSITORY_ID' is not the pinned immutable id."; exit 1; }
+          [ "$OBSERVED_REPOSITORY_OWNER_ID" = "$EXPECTED_REPOSITORY_OWNER_ID" ] || {
+            echo "::error::Owner id '$OBSERVED_REPOSITORY_OWNER_ID' is not the pinned immutable id."; exit 1; }
+
+          # The job's own environment name must be the approved one. A job that declared a different
+          # environment would be gated by a different rule set — or by none.
+          [ "$EXPECTED_ENVIRONMENT" = "release-signing" ] || {
+            echo "::error::The approved protected environment is 'release-signing'."; exit 1; }
+
+          # This read needs the workflow's `actions: read` permission — GitHub's REST documentation
+          # for this endpoint requires the Actions repository permission, which `contents: read` does
+          # not supply. If the protection contract cannot be READ, it cannot be established, and a
+          # workflow that cannot establish it must refuse to sign rather than sign and note it.
+          # --fail-with-body makes an HTTP error an exit code rather than a body that parses to
+          # nothing.
+          curl -sS --fail-with-body \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "${API}/repos/${OBSERVED_REPOSITORY}/environments/${EXPECTED_ENVIRONMENT}" \
+            > "${RUNNER_TEMP}/environment.json"
+
+          python3 - "${RUNNER_TEMP}/environment.json" "$REQUIRED_REVIEWER" <<'PY'
+          import json, sys
+
+          environment = json.load(open(sys.argv[1]))
+          reviewer = sys.argv[2]
+
+          rules = environment.get("protection_rules", [])
+          reviewer_rules = [r for r in rules if r.get("type") == "required_reviewers"]
+
+          if not reviewer_rules:
+              sys.exit("REFUSED: the environment has no required-reviewers protection rule.")
+
+          rule = reviewer_rules[0]
+
+          if rule.get("prevent_self_review") is not True:
+              sys.exit("REFUSED: self-review is not prevented on this environment.")
+
+          if environment.get("can_admins_bypass") is not False:
+              sys.exit("REFUSED: administrator bypass is not disabled on this environment.")
+
+          named = set()
+          for entry in rule.get("reviewers", []):
+              who = entry.get("reviewer") or {}
+              for key in ("login", "slug", "name"):
+                  if who.get(key):
+                      named.add(str(who[key]))
+
+          if reviewer not in named:
+              sys.exit(
+                  f"REFUSED: the required reviewer '{reviewer}' is not among this environment's "
+                  f"reviewers ({sorted(named)})."
+              )
+
+          print(f"Protected: required reviewer '{reviewer}', self-review prevented, admin bypass disabled.")
+          PY
+
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      # 2. The material verifies on its own bytes, before any credential is resolved.
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      - name: Refuse unless the unsigned material is exactly what was approved
+        env:
+          MATERIAL: ${{ inputs.material-path }}
+          APPROVED_DIGEST: ${{ inputs.approved-digest-to-sign }}
+          RELEASE_VERSION: ${{ inputs.release-version }}
+          EXPECTED_KEY_ID: ${{ vars.LANTERN_RELEASE_KEY_ID }}
+        run: |
+          set -euo pipefail
+
+          [ -n "${EXPECTED_KEY_ID:-}" ] || {
+            echo "::error::Repository variable LANTERN_RELEASE_KEY_ID is not set."; exit 1; }
+
+          case "$APPROVED_DIGEST" in
+            sha256:*) : ;;
+            *) echo "::error::The approved digest must be spelled sha256:<64 hex>."; exit 1 ;;
+          esac
+
+          canonical="${MATERIAL}/signing-request/manifest.canonical.bin"
+          request="${MATERIAL}/signing-request/signing-request.json"
+
+          [ -f "$canonical" ] || { echo "::error::No $canonical."; exit 1; }
+          [ -f "$request" ] || { echo "::error::No $request."; exit 1; }
+
+          # A signature file already present would mean this material has been signed once. A release
+          # is signed once; a second signature over the same material is a different package (R1).
+          if [ -f "${MATERIAL}/signing-request/manifest.signature.bin" ]; then
+            echo "::error::This material already carries a signature. Refusing to sign it again."
+            exit 1
+          fi
+
+          # Nothing is a release until it is signed, and a signed manifest inside the bundle would
+          # mean something upstream signed it. Refuse rather than overwrite.
+          if [ -f "${MATERIAL}/bundle/release.manifest.json" ]; then
+            echo "::error::The bundle already carries a signed manifest. Refusing."
+            exit 1
+          fi
+
+          recomputed="sha256:$(sha256sum "$canonical" | cut -d' ' -f1)"
+          [ "$recomputed" = "$APPROVED_DIGEST" ] || {
+            echo "::error::The material digests to $recomputed and the approved digest is $APPROVED_DIGEST."
+            exit 1; }
+
+          python3 - "$MATERIAL" "$APPROVED_DIGEST" "$RELEASE_VERSION" "$EXPECTED_KEY_ID" <<'PY'
+          import hashlib, json, os, sys
+
+          material, approved, version, expected_key_id = sys.argv[1:5]
+
+          request = json.load(open(f"{material}/signing-request/signing-request.json"))
+          manifest = json.load(open(f"{material}/signing-request/manifest.canonical.bin"))
+
+          def require(condition, message):
+              if not condition:
+                  sys.exit(f"REFUSED: {message}")
+
+          # Matched three ways (decision U6): the operator's approved value, the request document's
+          # own statement, and the recomputation over the bytes beside it (done in shell above).
+          require(request["digestToSign"] == approved,
+                  f"the request states {request['digestToSign']} and the approval is {approved}")
+          require(request["signingKeyId"] == expected_key_id,
+                  f"the request names key '{request['signingKeyId']}', not '{expected_key_id}'")
+          require(request["signatureAlgorithm"] == "ES256",
+                  f"the request declares algorithm '{request['signatureAlgorithm']}'")
+          require(request["manifestSchemaVersion"] == "lantern.release-manifest/2",
+                  f"the request declares schema '{request['manifestSchemaVersion']}'")
+          require(request["verificationPolicy"] == "lantern.release-verification/1",
+                  f"the request declares policy '{request['verificationPolicy']}'")
+          require(request["releaseVersion"] == version,
+                  f"the request is for release {request['releaseVersion']}, not {version}")
+
+          # The request must describe an operation and never carry key material.
+          blob = json.dumps(request).lower()
+          for forbidden in ("privatekey", "secretkey", "scalar", "seed", "-----begin"):
+              require(forbidden not in blob, f"the request document contains '{forbidden}'")
+
+          require(manifest["signingKeyId"] == expected_key_id, "the manifest names a different key")
+          require(manifest["releaseVersion"] == version, "the manifest is for a different release")
+
+          # EVERY bound artifact, re-hashed from the bundle on disk. A manifest that bound a digest
+          # nothing in the bundle produces would be a signature over a promise.
+          bound = {}
+          for entry in manifest.get("artifacts", []):
+              bound[entry["path"]] = entry["digest"]
+
+          require(bound, "the manifest binds no artifact")
+
+          for path, digest in sorted(bound.items()):
+              full = os.path.join(material, "bundle", path)
+              require(os.path.isfile(full), f"the bundle is missing bound artifact '{path}'")
+              actual = "sha256:" + hashlib.sha256(open(full, "rb").read()).hexdigest()
+              require(actual == digest, f"'{path}' hashes to {actual}, bound as {digest}")
+
+          # And nothing but the bound set. An extra file inside the bundle root is refused by the
+          # verifier at install time; refusing it here means it is never signed in the first place.
+          present = set()
+          for root, _dirs, files in os.walk(os.path.join(material, "bundle")):
+              for name in files:
+                  present.add(
+                      os.path.relpath(os.path.join(root, name), os.path.join(material, "bundle"))
+                  )
+
+          extra = sorted(present - set(bound))
+          require(not extra, f"the bundle carries files the manifest does not bind: {extra}")
+
+          print(f"Verified {len(bound)} bound artifact(s) against {approved}.")
+          PY
+
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      # 3. The token, and its own subject checked before it is sent anywhere.
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      - name: Obtain an OIDC token and refuse it unless its subject is the pinned one
+        env:
+          EXPECTED_REPOSITORY_ID: ${{ vars.LANTERN_EXPECTED_REPOSITORY_ID }}
+          EXPECTED_REPOSITORY_OWNER_ID: ${{ vars.LANTERN_EXPECTED_REPOSITORY_OWNER_ID }}
+          EXPECTED_ENVIRONMENT: ${{ vars.LANTERN_EXPECTED_ENVIRONMENT }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+
+          audience='api://AzureADTokenExchange'
+
+          token="$(curl -sS --fail-with-body \
+            -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "$audience")" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])')"
+
+          # Masked before anything else can echo it. A federated token is short-lived and audience
+          # bound, and it is still a bearer credential.
+          echo "::add-mask::$token"
+          printf '%s' "$token" > "${RUNNER_TEMP}/oidc.jwt"
+
+          repository_name="$(printf '%s' "${GITHUB_REPOSITORY}" | cut -d/ -f2)"
+          expected_subject="repo:${OWNER}@${EXPECTED_REPOSITORY_OWNER_ID}/${repository_name}@${EXPECTED_REPOSITORY_ID}:environment:${EXPECTED_ENVIRONMENT}"
+
+          python3 - "${RUNNER_TEMP}/oidc.jwt" "$expected_subject" "$audience" "$EXPECTED_ENVIRONMENT" <<'PY'
+          import base64, json, sys
+
+          token = open(sys.argv[1]).read()
+          expected_subject, expected_audience, expected_environment = sys.argv[2:5]
+          payload = token.split(".")[1]
+          payload += "=" * (-len(payload) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+
+          # The immutable subject form. A repository created after 2026-07-15 carries owner and
+          # repository ids inside `sub`; if this token's subject is the older name-only form, the
+          # binding is weaker than the one that was reviewed and this run refuses rather than
+          # proceeding with it.
+          if claims.get("sub") != expected_subject:
+              sys.exit(f"REFUSED: subject is {claims.get('sub')!r}, pinned to {expected_subject!r}.")
+
+          audiences = claims.get("aud")
+          audiences = audiences if isinstance(audiences, list) else [audiences]
+          if expected_audience not in audiences:
+              sys.exit(f"REFUSED: audience is {audiences!r}.")
+
+          # Subject/environment disagreement, checked as its own failure: a token whose environment
+          # claim is not the approved environment cannot have come through the reviewed gate.
+          if claims.get("environment") != expected_environment:
+              sys.exit(f"REFUSED: environment claim is {claims.get('environment')!r}.")
+
+          print(f"OIDC subject verified: {expected_subject}")
+          PY
+
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      # 4. One key, one digest, one signature.
+      # ───────────────────────────────────────────────────────────────────────────────────────────
+      - name: Exchange the token and ask ONE key to sign ONE digest
+        env:
+          TENANT_ID: ${{ vars.LANTERN_AZURE_TENANT_ID }}
+          CLIENT_ID: ${{ vars.LANTERN_AZURE_CLIENT_ID }}
+          KEY_URI: ${{ vars.LANTERN_RELEASE_KEY_VERSIONED_URI }}
+          MATERIAL: ${{ inputs.material-path }}
+        run: |
+          set -euo pipefail
+
+          for name in TENANT_ID CLIENT_ID KEY_URI; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Repository variable LANTERN_${name} is not set."; exit 1
+            fi
+          done
+
+          # The IMMUTABLE VERSIONED identifier, required. A version-less identifier resolves to
+          # whatever version is current, and the trust root pins one public key.
+          python3 - "$KEY_URI" <<'PY'
+          import sys
+          from urllib.parse import urlparse
+
+          uri = urlparse(sys.argv[1])
+          parts = [p for p in uri.path.split("/") if p]
+          if uri.scheme != "https" or len(parts) != 3 or parts[0] != "keys":
+              sys.exit(
+                  "REFUSED: LANTERN_RELEASE_KEY_VERSIONED_URI must be "
+                  "https://VAULT.vault.azure.net/keys/NAME/VERSION."
+              )
+          PY
+
+          assertion="$(cat "${RUNNER_TEMP}/oidc.jwt")"
+          echo "::add-mask::$assertion"
+
+          access_token="$(curl -sS --fail-with-body \
+            -X POST "https://login.microsoftonline.com/${TENANT_ID}/oauth2/v2.0/token" \
+            -H 'Content-Type: application/x-www-form-urlencoded' \
+            --data-urlencode "client_id=${CLIENT_ID}" \
+            --data-urlencode 'scope=https://vault.azure.net/.default' \
+            --data-urlencode 'grant_type=client_credentials' \
+            --data-urlencode 'client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer' \
+            --data-urlencode "client_assertion=${assertion}" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')"
+
+          echo "::add-mask::$access_token"
+
+          # Key Vault signs a SUPPLIED DIGEST and does not hash for its caller, so what crosses this
+          # boundary is 32 bytes and never the release material.
+          digest_b64url="$(python3 -c '
+          import base64, hashlib, sys
+          data = open(sys.argv[1], "rb").read()
+          print(base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("="))
+          ' "${MATERIAL}/signing-request/manifest.canonical.bin")"
+
+          curl -sS --fail-with-body \
+            -X POST "${KEY_URI}/sign?api-version=7.4" \
+            -H "Authorization: Bearer ${access_token}" \
+            -H 'Content-Type: application/json' \
+            -d "{\"alg\":\"ES256\",\"value\":\"${digest_b64url}\"}" \
+            > "${RUNNER_TEMP}/sign-response.json"
+
+          python3 - "${RUNNER_TEMP}/sign-response.json" "${MATERIAL}/signing-request/manifest.signature.bin" <<'PY'
+          import base64, json, sys
+
+          response = json.load(open(sys.argv[1]))
+          value = response["value"]
+          value += "=" * (-len(value) % 4)
+          signature = base64.urlsafe_b64decode(value)
+
+          # IEEE P1363 R || S, exactly 64 bytes. A DER-encoded pair of the same signature is 70-72
+          # bytes; it is refused on length rather than re-encoded into something that would verify.
+          if len(signature) != 64:
+              sys.exit(f"REFUSED: the vault returned {len(signature)} signature bytes, not 64.")
+
+          open(sys.argv[2], "wb").write(signature)
+          print("Signature written: 64 bytes of IEEE P1363 R || S.")
+          PY
+
+      # The signature leaves as an artifact and NOTHING ELSE HAPPENS HERE. Attaching it, verifying
+      # the assembled package, reproducing the package digest independently, uploading a draft,
+      # re-verifying the stored bytes and advancing the pointer are separate acts, deliberately not
+      # collapsible into this one (decisions T7 and U6).
+      - name: Keep the detached signature — and publish nothing
+        uses: actions/upload-artifact@v7
+        with:
+          name: lantern-release-signature-${{ inputs.release-version }}
+          path: ${{ inputs.material-path }}/signing-request/manifest.signature.bin
+          if-no-files-found: error
+          retention-days: 7

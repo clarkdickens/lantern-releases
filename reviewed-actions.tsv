@@ -1,0 +1,28 @@
+# Reviewed GitHub Actions for the Lantern release repository's signing workflow.
+#
+# Same rule, and same reason, as tools/ci/reviewed-actions.tsv in the source repository (M2 task
+# 2.19, DISC-089): a workflow step that says `uses: actions/checkout@v7` does not name a runtime —
+# `runs.using` inside the action does, and the action lives in someone else's repository. This file
+# is the review, and tools/ci/check-action-runtimes.sh is pointed at this workflow and this
+# allowlist so an unreviewed action in the SIGNING workflow fails in the source repository, before
+# the bootstrap package could ever be installed.
+#
+# It is a separate file from the source repository's allowlist on purpose: the guard requires the
+# allowlist to describe EXACTLY what its workflows use, so a shared file would carry rows for
+# actions the signing workflow does not run, and a stale row re-authorises the old reference the
+# moment somebody restores it.
+#
+# The signing workflow deliberately uses only two actions and does everything else with `curl` and
+# `python3`. Every request it makes — the environment protection read, the OIDC token request, the
+# Entra token exchange and the Key Vault sign call — is spelled out in the workflow where a reviewer
+# can read it, rather than delegated to an action whose behaviour is a claim about someone else's
+# repository. That is a deliberate trade of convenience for a readable trust path.
+#
+# WHAT THIS IS NOT. A record of a review, not a measurement of upstream. A major tag is mutable, so
+# this file cannot detect a repointed tag; what it detects is a reference nobody has reviewed.
+#
+# COLUMNS (tab-separated): uses / runtime / commit / retrieved / evidence
+#
+# uses	runtime	commit	retrieved	evidence
+actions/checkout@v7	node24	3d3c42e5aac5ba805825da76410c181273ba90b1	2026-08-23	https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/action.yml
+actions/upload-artifact@v7	node24	043fb46d1a93c77aae656e7c1c64a875d1fc6a0a	2026-08-23	https://github.com/actions/upload-artifact/blob/043fb46d1a93c77aae656e7c1c64a875d1fc6a0a/action.yml
