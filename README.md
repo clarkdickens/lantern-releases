@@ -8,7 +8,11 @@ release signature. It holds no Lantern source code.
 | | |
 |---|---|
 | `.github/workflows/release-signing.yml` | The protected-environment signing workflow. It verifies unsigned release material on its own bytes, checks its own OIDC subject, and asks one named Azure Key Vault key to sign one digest. It publishes nothing. |
-| `reviewed-actions.tsv` | The review of every GitHub Action that workflow runs, and the runtime each one's own metadata declares. |
+| `.github/workflows/release-key-nonce-proof.yml` | The manually dispatched nonce proof. It takes no inputs, checks nothing out, and asks the same key to sign **one random 32-byte nonce** so the protected environment, the federated credential and the key-scoped authority can be proven to work without a release existing. OpenSSL verifies the result, a one-bit mutation is required to fail the same verification, and the run publishes only non-secret evidence. |
+| `reviewed-actions.tsv` | The review of every GitHub Action those workflows run, and the runtime each one's own metadata declares. |
+
+Neither workflow publishes anything. The nonce proof does not populate the trust root either: the
+public key it prints is evidence, and pinning one is a separate act.
 
 ## How a Lantern release is verified
 

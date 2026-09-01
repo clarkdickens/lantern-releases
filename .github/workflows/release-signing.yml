@@ -5,8 +5,25 @@
 # reviewed bootstrap package (deploy/release-repo-bootstrap) and is NOT at that repository's
 # .github/workflows path, so nothing here runs, is scheduled, or can be triggered from there. It is
 # the exact bytes a separately authorized live task would install in the public
-# clarkdickens/lantern-releases repository. That repository does not exist; creating or configuring
-# it is not authorized by this package.
+# clarkdickens/lantern-releases repository.
+#
+# WHAT IS TRUE OF THAT REPOSITORY NOW. It EXISTS and is configured: its protected `release-signing`
+# environment carries the required-reviewer rule with self-review prevented and administrator bypass
+# disabled, its nine non-secret variables are set, and the Azure federated credential is pinned to
+# its immutable repository and environment identity. Those facts were established live by M2 tasks
+# 2.28/2.28A and re-read on 2026-08-31 by task 2.33; they are recorded in
+# docs/development/environment.md, and this comment reports them rather than re-measuring them —
+# nothing in this package reads that repository.
+#
+# WHAT IS STILL NOT AUTHORIZED BY THIS PACKAGE. Installing these bytes. The release repository holds
+# bootstrap package version 2 at commit 12ebc33c68c2309703690af8175fcce5e8efeb83; THIS file is
+# version 3, and it IS NOT INSTALLED. Version 2's copy of this workflow cannot verify any release
+# Lantern can produce (DISC-114), so what is installed today refuses everything. Putting version 3
+# in place is a separately authorized push that this package does not perform and cannot perform.
+#
+# NO RELEASE HAS EVER BEEN SIGNED. This workflow has never run, in any version. The key has produced
+# exactly one signature in its life — one disposable 32-byte nonce, by release-key-nonce-proof.yml,
+# run 33139959047 on 2026-08-28 — which is not a release manifest and can never become one.
 # ─────────────────────────────────────────────────────────────────────────────────────────────────
 #
 # WHAT IT DOES, IN ORDER, AND WHY THE ORDER IS THE CONTROL (decisions U2, U6, V5):
@@ -236,16 +253,35 @@ jobs:
             exit 1; }
 
           python3 - "$MATERIAL" "$APPROVED_DIGEST" "$RELEASE_VERSION" "$EXPECTED_KEY_ID" <<'PY'
-          import hashlib, json, os, sys
+          import hashlib, json, os, re, sys
 
           material, approved, version, expected_key_id = sys.argv[1:5]
 
-          request = json.load(open(f"{material}/signing-request/signing-request.json"))
-          manifest = json.load(open(f"{material}/signing-request/manifest.canonical.bin"))
+          # The one manifest schema this workflow verifies. It is named once, here, and every check
+          # below is written against it rather than against whatever a document says it is.
+          SCHEMA = "lantern.release-manifest/2"
 
           def require(condition, message):
               if not condition:
                   sys.exit(f"REFUSED: {message}")
+
+          # Duplicate member names are refused rather than resolved. Python's json module is
+          # last-one-wins, which is precisely how one document can mean two things to two readers —
+          # the code that writes these bytes refuses a duplicate at canonical parse, and so does
+          # this, independently, on the bytes rather than through that code.
+          def sole_members(pairs):
+              members = {}
+              for name, value in pairs:
+                  require(name not in members, f"a JSON object carries the member '{name}' twice")
+                  members[name] = value
+              return members
+
+          def load(path):
+              with open(path, "rb") as handle:
+                  return json.loads(handle.read(), object_pairs_hook=sole_members)
+
+          request = load(f"{material}/signing-request/signing-request.json")
+          manifest = load(f"{material}/signing-request/manifest.canonical.bin")
 
           # Matched three ways (decision U6): the operator's approved value, the request document's
           # own statement, and the recomputation over the bytes beside it (done in shell above).
@@ -270,33 +306,286 @@ jobs:
           require(manifest["signingKeyId"] == expected_key_id, "the manifest names a different key")
           require(manifest["releaseVersion"] == version, "the manifest is for a different release")
 
-          # EVERY bound artifact, re-hashed from the bundle on disk. A manifest that bound a digest
-          # nothing in the bundle produces would be a signature over a promise.
+          # The request states what schema the bytes beside it are written in, and the bytes state it
+          # too. A disagreement means one of the two is describing a document that is not here, and
+          # the verification below is written against exactly one schema.
+          require(manifest["schemaVersion"] == request["manifestSchemaVersion"],
+                  f"the manifest is '{manifest['schemaVersion']}' and the request declares "
+                  f"'{request['manifestSchemaVersion']}'")
+          require(manifest["schemaVersion"] == SCHEMA,
+                  f"this workflow verifies '{SCHEMA}' and the manifest is "
+                  f"'{manifest['schemaVersion']}'")
+          require(manifest["verificationPolicy"] == request["verificationPolicy"],
+                  "the manifest and the request name different verification policies")
+          require(manifest["signatureAlgorithm"] == request["signatureAlgorithm"],
+                  "the manifest and the request name different signature algorithms")
+
+          # ── Which artifacts a lantern.release-manifest/2 document binds ────────────────────────
+          #
+          # IT BINDS THEM AS NAMED MEMBERS, and there is no top-level `artifacts` array in this
+          # schema or in any Lantern schema. Two subjects — the deployment engine and the
+          # application image — carry SEPARATE bills of materials and SEPARATE provenance
+          # statements, each bound against its own digest, and that separation is the entire reason
+          # v2 exists. A reader that looked for a flat list would find nothing and would verify
+          # nothing while appearing to have checked everything.
+          #
+          # So every member is classified here, exhaustively, by name:
+          #
+          #   BUNDLE_ARTIFACTS  bound to a file inside bundle/ — re-hashed from disk below.
+          #   IMAGE_MEMBER      the application image: bound by digest, and it is NOT a file. This
+          #                     workflow reaches no registry (it holds no registry credential and
+          #                     opens no network connection before its OIDC step), so what is
+          #                     verified is that the manifest pins ONE immutable digest and that its
+          #                     reference names that digest and no mutable tag.
+          #   DESCRIBING        members that bind no artifact.
+          #
+          # A member this verifier cannot place in one of those three is a manifest written by
+          # something it does not understand, and it REFUSES rather than verifying the part it
+          # recognises and signing the rest unread.
+          BUNDLE_ARTIFACTS = (
+              ("engine", "path", "digest"),
+              ("bicep", "sourcePath", "sourceDigest"),
+              ("bicep", "templatePath", "templateDigest"),
+              ("releaseNotes", "path", "digest"),
+              ("sbom.engine", "path", "digest"),
+              ("sbom.image", "path", "digest"),
+              ("provenance.engine", "path", "digest"),
+              ("provenance.image", "path", "digest"),
+          )
+
+          # Stated, not counted from the tuple above. A change that dropped an entry would otherwise
+          # make this verifier check less and still report a clean pass.
+          EXPECTED_BUNDLE_ARTIFACTS = 8
+
+          IMAGE_MEMBER = "image"
+
+          DESCRIBING = (
+              "migrations", "minimumFromVersion", "releaseVersion", "runtime", "schemaVersion",
+              "signatureAlgorithm", "signingKeyId", "verificationPolicy",
+          )
+
+          SUBJECTS = ("engine", "image")
+
+          # Exactly these members, and no others, in every nested object schema v2 defines. The
+          # top-level classification above is not enough on its own: an unknown member INSIDE a
+          # bound component is precisely where an extra, unverified claim would sit — a second
+          # digest, a second path, an "attestation" — carried into the bytes a signature covers
+          # while every check above still passed. A missing member fails here too, in the same
+          # comparison, because a component that does not bind what the schema says it binds is not
+          # a component with a field to default.
+          EXACT_MEMBERS = {
+              "engine": {"digest", "path", "version"},
+              "bicep": {
+                  "sourceDigest", "sourcePath", "sourceVersion", "templateDigest", "templatePath",
+              },
+              "image": {"digest", "reference"},
+              "releaseNotes": {"digest", "format", "path"},
+              "sbom.engine": {"digest", "format", "path"},
+              "sbom.image": {"digest", "format", "path"},
+              "provenance.engine": {"digest", "path", "predicateType", "statementType"},
+              "provenance.image": {"digest", "path", "predicateType", "statementType"},
+              "runtime": {"dotnetRuntimeVersion", "globalization", "platform"},
+          }
+
+          # One migration from the build's own catalog. The array may be any length; every element
+          # is this shape.
+          MIGRATION_MEMBERS = {"checksum", "id", "order"}
+
+          # The one conditional shape in the schema: ICU requires a minimum version and invariant
+          # forbids one, so what is allowed is decided by `mode` rather than fixed. An unknown mode
+          # decides nothing, and is refused rather than defaulted to the laxer set.
+          GLOBALIZATION_MEMBERS = {
+              "icu": {"icuVersionMinimum", "mode"},
+              "invariant": {"mode"},
+          }
+
+          DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+          classified = (
+              {name.split(".")[0] for name, _p, _d in BUNDLE_ARTIFACTS}
+              | {IMAGE_MEMBER}
+              | set(DESCRIBING)
+          )
+
+          unclassified = sorted(set(manifest) - classified)
+          require(not unclassified,
+                  f"the manifest carries members this verifier cannot classify: {unclassified}")
+
+          absent = sorted(classified - set(manifest))
+          require(not absent, f"the manifest is missing members {SCHEMA} binds: {absent}")
+
+          # The two subjects, and exactly the two. A v2 document that carried evidence for only one
+          # of them, or for a third, is not a v2 document with a member missing.
+          for member in ("sbom", "provenance"):
+              require(set(manifest[member]) == set(SUBJECTS),
+                      f"'{member}' names {sorted(manifest[member])}, not {list(SUBJECTS)}")
+
+          def component(dotted):
+              value = manifest
+              for part in dotted.split("."):
+                  require(isinstance(value, dict) and part in value,
+                          f"the manifest binds no '{dotted}'")
+                  value = value[part]
+              require(isinstance(value, dict), f"the manifest's '{dotted}' is not an object")
+              return value
+
+          def exact(dotted, held, allowed):
+              require(set(held) == set(allowed),
+                      f"'{dotted}' carries {sorted(held)}; {SCHEMA} defines exactly "
+                      f"{sorted(allowed)}")
+
+          # Every nested object, checked before anything is read out of one. Duplicate member names
+          # inside these objects were already refused at load, by the same hook that refuses them at
+          # the top level.
+          for dotted in sorted(EXACT_MEMBERS):
+              exact(dotted, component(dotted), EXACT_MEMBERS[dotted])
+
+          globalization = component("runtime.globalization")
+          mode = globalization.get("mode")
+          require(mode in GLOBALIZATION_MEMBERS,
+                  f"'runtime.globalization.mode' is {mode!r}, not one of "
+                  f"{sorted(GLOBALIZATION_MEMBERS)}")
+          exact("runtime.globalization", globalization, GLOBALIZATION_MEMBERS[mode])
+
+          migrations = manifest["migrations"]
+          require(isinstance(migrations, list), "the manifest's 'migrations' is not an array")
+
+          for index, migration in enumerate(migrations):
+              require(isinstance(migration, dict), f"'migrations[{index}]' is not an object")
+              exact(f"migrations[{index}]", migration, MIGRATION_MEMBERS)
+
+          # EVERY bound artifact, derived from the schema's own members and re-hashed from the bundle
+          # on disk. A manifest that bound a digest nothing in the bundle produces would be a
+          # signature over a promise.
           bound = {}
-          for entry in manifest.get("artifacts", []):
-              bound[entry["path"]] = entry["digest"]
 
-          require(bound, "the manifest binds no artifact")
+          for dotted, path_key, digest_key in BUNDLE_ARTIFACTS:
+              held = component(dotted)
 
-          for path, digest in sorted(bound.items()):
-              full = os.path.join(material, "bundle", path)
-              require(os.path.isfile(full), f"the bundle is missing bound artifact '{path}'")
-              actual = "sha256:" + hashlib.sha256(open(full, "rb").read()).hexdigest()
-              require(actual == digest, f"'{path}' hashes to {actual}, bound as {digest}")
+              require(path_key in held and digest_key in held,
+                      f"'{dotted}' does not bind both '{path_key}' and '{digest_key}'")
+
+              path, digest = held[path_key], held[digest_key]
+
+              require(isinstance(path, str) and path, f"'{dotted}.{path_key}' is not a path")
+              require(isinstance(digest, str) and DIGEST.match(digest),
+                      f"'{dotted}.{digest_key}' is {digest!r}, which is not sha256:<64 hex>")
+
+              # A bound path is a plain relative path inside the bundle. One that escaped it would
+              # be a signature over a file nobody reviewed as part of this release, so it is refused
+              # before it is ever joined to a directory.
+              require(not path.startswith("/") and "\\" not in path
+                      and ".." not in path.split("/") and not os.path.isabs(path),
+                      f"'{dotted}' binds '{path}', which is not a plain path inside the bundle")
+
+              # Two members binding one path is a release whose two subjects vouch for each other —
+              # the bundle would then carry the engine's document twice and pass twice. It fails
+              # here instead.
+              if path in bound:
+                  require(False,
+                          f"'{dotted}' binds '{path}', which '{bound[path][0]}' already binds")
+
+              bound[path] = (dotted, digest)
+
+          require(len(bound) == EXPECTED_BUNDLE_ARTIFACTS,
+                  f"{SCHEMA} binds {EXPECTED_BUNDLE_ARTIFACTS} files in the bundle and this "
+                  f"verification derived {len(bound)}")
+
+          # ── The bundle boundary is a boundary on the filesystem, not only in the manifest ──────
+          #
+          # Every check above reasons about the manifest's own text. None of it can see a path that
+          # is syntactically inside the bundle and, on disk, is a door out of it: a symbolic link
+          # hashes as whatever it points at, so a bound artifact could carry the right digest while
+          # the bytes a signature covers live somewhere nobody reviewed. `os.walk` also does not
+          # descend into a linked directory, so a link is a place files could hide from the
+          # completeness check at the end.
+          #
+          # So: NO symbolic link anywhere in the bundle, bound or not, directory or file. This runs
+          # before anything is opened, so nothing is ever hashed through one.
+          #
+          # It is stated ONCE, here, as a sweep of the whole tree rather than also per bound
+          # artifact. A per-artifact re-resolution was written first and then removed: with this
+          # sweep in front of it, and with bound paths already refused for `..`, absoluteness and
+          # backslashes, no input could make it fire — neutralising it changed no test result in
+          # either direction. An unkillable check is not defence in depth, it is a line that reads
+          # like a boundary and guards nothing, and this repository's rule is that the code goes
+          # rather than a fixture being built to manufacture a state that cannot occur.
+          #
+          # THE ROOT IS CHECKED BEFORE IT IS RESOLVED, and the order is the whole point. Resolving
+          # `<material>/bundle` first would follow a link AT the bundle root and then sweep the
+          # directory it lands in — which contains no links, so the sweep would pass and every
+          # artifact would verify against files outside the material entirely. So the material's own
+          # path is resolved (it is the operator's stated location, and a link above the bundle is
+          # their directory layout, not a claim about this release), the bundle is then named
+          # LEXICALLY beneath it, and that lexical path must itself be a real directory, not a link,
+          # and resolve to exactly where it is spelled.
+          material_root = os.path.realpath(material)
+          bundle_lexical = os.path.join(material_root, "bundle")
+
+          require(not os.path.islink(bundle_lexical),
+                  "the bundle root is a symbolic link, so the bundle this would verify is not the "
+                  "bundle in this material")
+          require(os.path.isdir(bundle_lexical), "the bundle root is not a directory")
+          require(os.path.realpath(bundle_lexical) == bundle_lexical,
+                  f"the bundle root resolves to '{os.path.realpath(bundle_lexical)}', which is not "
+                  f"where it is spelled")
+
+          bundle_root = bundle_lexical
+
+          links = []
+          for root, dirs, files in os.walk(bundle_root):
+              for name in dirs + files:
+                  candidate = os.path.join(root, name)
+                  if os.path.islink(candidate):
+                      links.append(os.path.relpath(candidate, bundle_root))
+
+          require(not links, f"the bundle carries symbolic links: {sorted(links)}")
+
+          for path in sorted(bound):
+              dotted, digest = bound[path]
+              full = os.path.join(bundle_root, path)
+
+              require(os.path.isfile(full),
+                      f"the bundle is missing '{path}', bound by '{dotted}'")
+              with open(full, "rb") as handle:
+                  actual = "sha256:" + hashlib.sha256(handle.read()).hexdigest()
+              require(actual == digest,
+                      f"'{path}' hashes to {actual}, bound by '{dotted}' as {digest}")
+
+          # The application image. Pull-by-digest only: a tag is a mutable pointer, so a reference
+          # that is not pinned to exactly this digest is refused rather than resolved. Its member
+          # set was fixed with every other component's, above.
+          image = component(IMAGE_MEMBER)
+
+          image_digest, reference = image["digest"], image["reference"]
+
+          require(isinstance(image_digest, str) and DIGEST.match(image_digest),
+                  f"the image digest is {image_digest!r}, which is not sha256:<64 hex>")
+          require(isinstance(reference, str) and reference.count("@") == 1
+                  and reference.endswith("@" + image_digest),
+                  f"the image reference {reference!r} is not pinned to {image_digest}")
+          require(":" not in reference.split("@")[0].rsplit("/", 1)[-1],
+                  f"the image reference {reference!r} carries a tag, which is a mutable pointer")
+
+          # The two subjects do not vouch for each other: the image's digest is the registry's, and
+          # no file in this bundle is it.
+          require(image_digest not in {digest for _dotted, digest in bound.values()},
+                  "a file in the bundle is bound to the application image's own digest")
 
           # And nothing but the bound set. An extra file inside the bundle root is refused by the
           # verifier at install time; refusing it here means it is never signed in the first place.
           present = set()
-          for root, _dirs, files in os.walk(os.path.join(material, "bundle")):
+          for root, _dirs, files in os.walk(bundle_root):
               for name in files:
-                  present.add(
-                      os.path.relpath(os.path.join(root, name), os.path.join(material, "bundle"))
-                  )
+                  present.add(os.path.relpath(os.path.join(root, name), bundle_root))
 
           extra = sorted(present - set(bound))
           require(not extra, f"the bundle carries files the manifest does not bind: {extra}")
 
-          print(f"Verified {len(bound)} bound artifact(s) against {approved}.")
+          print(
+              f"Verified {len(bound)} bound bundle artifact(s) and one digest-pinned image "
+              f"against {approved}."
+          )
           PY
 
       # ───────────────────────────────────────────────────────────────────────────────────────────
