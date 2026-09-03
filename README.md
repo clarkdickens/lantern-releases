@@ -1,7 +1,7 @@
 # Lantern releases
 
-This repository holds Lantern's signed release bundles and the protected workflow that produces a
-release signature. It holds no Lantern source code.
+This repository is the distribution point for Lantern's signed release bundles, and it holds the
+protected workflow that produces a release signature. It holds no Lantern source code.
 
 ## What is here
 
@@ -13,6 +13,19 @@ release signature. It holds no Lantern source code.
 
 Neither workflow publishes anything. The nonce proof does not populate the trust root either: the
 public key it prints is evidence, and pinning one is a separate act.
+
+## Current state, as of 2026-09-03
+
+**One release manifest has been signed.** `release-signing.yml` ran once, as run `33714325432` on
+2026-09-03, and produced a detached signature over the manifest for Lantern release `26.09.03.1`.
+That is one signature over one release manifest, and it is the only one. *(This section did not
+exist before that run, and the file read as though nothing had been signed.)*
+
+**Nothing has been published.** No release object, draft, asset, tag or publication pointer exists
+in this repository, and no `release.manifest.json` has been assembled — a detached signature is not
+a release. **The signing workflow still publishes nothing**, by construction rather than by policy:
+it produces a detached signature as a workflow artifact and the run ends. Publication is a separate
+act that has not happened.
 
 ## How a Lantern release is verified
 
