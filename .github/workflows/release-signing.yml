@@ -7,11 +7,11 @@
 # the exact bytes a separately authorized live task would install in the public
 # clarkdickens/lantern-releases repository.
 #
-# WHAT IS TRUE OF THAT REPOSITORY NOW. It EXISTS and is configured: its protected `release-signing`
-# environment carries the required-reviewer rule with self-review prevented and administrator bypass
-# disabled, its nine non-secret variables are set, and the Azure federated credential is pinned to
-# its immutable repository and environment identity. Those facts were established live by M2 tasks
-# 2.28/2.28A and re-read on 2026-08-31 by task 2.33; they are recorded in
+# WHAT WAS ESTABLISHED LIVE, AND WHEN. The repository EXISTS and was configured: its protected
+# `release-signing` environment carries the required-reviewer rule with self-review prevented and
+# administrator bypass disabled, its nine non-secret variables are set, and the Azure federated
+# credential is pinned to its immutable repository and environment identity. Those facts were
+# established live by M2 tasks 2.28/2.28A and re-read on 2026-08-31 by task 2.33; they are recorded in
 # docs/development/environment.md, and this comment reports them rather than re-measuring them —
 # nothing in this package reads that repository.
 #
@@ -26,19 +26,31 @@
 # — and a file that names its own installation state falsifies itself the moment it is installed,
 # which is exactly what version 4's first draft of this block did.
 #
-# ONE RELEASE MANIFEST HAS BEEN SIGNED, AND NOTHING HAS BEEN PUBLISHED. On 2026-09-03, run
-# 33714325432 — on the version 3 bytes, which are this file's behaviour unchanged — signed one
-# release manifest, for Lantern release 26.09.03.1 (M2 task 2.33). That is one signature over one
-# release manifest, and it is the only one. NOTHING HAS BEEN PUBLISHED: no release object, draft,
-# asset, tag or pointer exists in this repository, and no release.manifest.json has been assembled —
-# a detached signature is not a release. THIS WORKFLOW STILL PUBLISHES NOTHING; see WHAT IT CANNOT
-# DO below, which is unchanged. The key has also signed one disposable 32-byte nonce, by
-# release-key-nonce-proof.yml, run 33139959047 on 2026-08-28, which is not a release manifest and
-# can never become one.
+# WHAT HAS HAPPENED, AS DATED HISTORY. Each entry is an event on a date, not a running total, and
+# none of them says what is true today:
+#
+#   2026-09-03, run 33714325432 — on the version 3 bytes, whose behaviour this file does not change
+#     — signed the FIRST Lantern release manifest, for release 26.09.03.1 (M2 task 2.33).
+#   2026-08-28, run 33139959047 — release-key-nonce-proof.yml signed one disposable 32-byte nonce,
+#     which is not a release manifest and can never become one.
+#   At the moment bootstrap package version 4 was installed, no Lantern release had yet been
+#     published and no release.manifest.json had been assembled. A detached signature is not a
+#     release.
+#
+# FOR LIVE STATE, LOOK IT UP — DO NOT READ IT HERE. Whether anything has been published, how many
+# releases exist, and which package version is installed are answered by this repository's Releases
+# page and by the current evidence records in the private source repository
+# (docs/development/environment.md, and bootstrap-manifest.json's warning beside the digests it is
+# about). A comment that states live state is wrong from the next event onward, which is the defect
+# version 4 exists to remove.
+#
+# THIS WORKFLOW PUBLISHES NOTHING. That is not a status — it is a property of these bytes, and it
+# holds whatever else is true. See WHAT IT CANNOT DO below, which is unchanged.
 #
 # (This block read "NO RELEASE HAS EVER BEEN SIGNED. This workflow has never run, in any version."
-# through version 3. That was accurate when written and had gone stale; correcting it is the whole
-# of what version 4 is.)
+# through version 3, and version 4's first draft replaced it with live-state claims of its own —
+# "it is the only one", "NOTHING HAS BEEN PUBLISHED". Both were wrong the same way. Dated history
+# and a pointer are what version 4 settles on.)
 # ─────────────────────────────────────────────────────────────────────────────────────────────────
 #
 # WHAT IT DOES, IN ORDER, AND WHY THE ORDER IS THE CONTROL (decisions U2, U6, V5):
