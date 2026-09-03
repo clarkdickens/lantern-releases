@@ -1,0 +1,2345 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.46.1.21595",
+      "templateHash": "10877343039304622253"
+    },
+    "name": "Lantern deployment resource graph",
+    "description": "The Lantern-dedicated resource group, as decisions Q1-Q6 accept it: one Container Apps environment,\ntwo Container Apps built from ONE digest-pinned image with different explicit role selections, Azure\nSQL as the durable authority, a Storage account carrying transient queue signals and referenced blob\nartifacts, a Key Vault, a Log Analytics workspace, and two separate managed identities.\n\nNOTHING HERE HAS BEEN DEPLOYED. This template has never been submitted to Azure Resource Manager,\nnever run through what-if, and never validated against a subscription. What is proven is that it\ncompiles deterministically and that its compiled resource graph says what this repository claims it\nsays (tests/Lantern.Deployment.Tests). Azure role sufficiency is NOT proven: DISC-035 is open.\n\nEvery service tier, scale setting, retention window and network posture is a REQUIRED parameter with\nno default. That is deliberate. A default here would be a published cost, capacity or security claim\nmade by omission, and 01 section 2 records that every one of those values is still provisional.\n",
+    "lanternTemplateVersion": "1"
+  },
+  "parameters": {
+    "deploymentId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "metadata": {
+        "description": "The deployment's own stable identity. Becomes DeploymentBinding.DeploymentId."
+      }
+    },
+    "protectedTenantId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "metadata": {
+        "description": "The protected Microsoft 365 tenant GUID. Under the only supported topology this is ALSO the Azure\ndirectory tenant (decision P2), so there is exactly one parameter for both: CDX's cross-tenant\narrangement is not expressible in this template, which is what stops a development exception from\nauthorizing a production plan.\n"
+      }
+    },
+    "expectedSubscriptionId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "metadata": {
+        "description": "The subscription this plan was reviewed for. The template does not select it — ARM has already\nchosen a target by the time this runs — it DECLARES it, and emits both the declared and the observed\nsubscription so the deployment engine can refuse a mismatch before it mutates anything (task 2.6).\n"
+      }
+    },
+    "expectedResourceGroupName": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "The resource group this plan was reviewed for, declared for the same reason."
+      }
+    },
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "The Azure region. Required: there is no \"wherever the resource group is\" default."
+      }
+    },
+    "namePrefix": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 8,
+      "metadata": {
+        "description": "Short name fragment every resource name starts with. Lower-case letters and digits."
+      }
+    },
+    "releaseVersion": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "The Lantern release version this deployment carries, in YY.MM.DD.build form."
+      }
+    },
+    "environmentProfileId": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "The explicit profile selector. Both roles refuse to start without it."
+      }
+    },
+    "environmentKind": {
+      "type": "string",
+      "allowedValues": [
+        "Reference"
+      ],
+      "metadata": {
+        "description": "Schema version 1 of the profile contract defines CDX and Reference, and reserves Customer. Only\nReference is deployable: CDX is a development-only cross-tenant exception, and Customer needs a\nprofile schema version this build does not have.\n"
+      }
+    },
+    "hostEnvironment": {
+      "type": "string",
+      "allowedValues": [
+        "Production",
+        "Staging"
+      ],
+      "metadata": {
+        "description": "The .NET host environment both roles run under. Development is not deployable."
+      }
+    },
+    "permittedExecutionModes": {
+      "type": "array",
+      "metadata": {
+        "description": "The execution modes the deployed profile permits. Required and unset by default: an empty or wrong\nmode set is a refusal, and picking one here would be this template deciding what a deployment is\nallowed to do (ENV-3 section 4).\n"
+      }
+    },
+    "mutationPolicy": {
+      "type": "string",
+      "allowedValues": [
+        "Disabled",
+        "SeparatelyApproved"
+      ],
+      "metadata": {
+        "description": "Whether any mutating mode may run. SeparatelyApproved is still not standing permission."
+      }
+    },
+    "signInCallbackPath": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "The OIDC callback path, relative to the deployment's own origin."
+      }
+    },
+    "discoveryApplicationClientId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "metadata": {
+        "description": "The discovery / sign-in application (client) id registered in the protected tenant."
+      }
+    },
+    "containerImageRepository": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Registry and repository, with no tag and no digest. Example: ghcr.io/example/lantern"
+      }
+    },
+    "containerImageDigest": {
+      "type": "string",
+      "minLength": 71,
+      "maxLength": 71,
+      "metadata": {
+        "description": "The image digest, exactly \"sha256:\" followed by 64 hexadecimal characters."
+      }
+    },
+    "webContainerCpu": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Web container CPU cores, as a decimal string (ARM types it as a float). Example: \"0.5\""
+      }
+    },
+    "webContainerMemory": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Web container memory. Example: \"1Gi\""
+      }
+    },
+    "webMinReplicas": {
+      "type": "int",
+      "minValue": 0,
+      "metadata": {
+        "description": "Web replica floor. Not selected here: the console must stay reachable, and how many replicas that takes is unmeasured."
+      }
+    },
+    "webMaxReplicas": {
+      "type": "int",
+      "minValue": 1,
+      "metadata": {
+        "description": "Web replica ceiling."
+      }
+    },
+    "webScaleRuleConcurrentRequests": {
+      "type": "int",
+      "minValue": 1,
+      "metadata": {
+        "description": "Concurrent requests per web replica before the platform adds one. Unmeasured, therefore unselected."
+      }
+    },
+    "scannerContainerCpu": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Scanner container CPU cores, as a decimal string."
+      }
+    },
+    "scannerContainerMemory": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Scanner container memory."
+      }
+    },
+    "scannerMinReplicas": {
+      "type": "int",
+      "minValue": 0,
+      "metadata": {
+        "description": "Scanner replica floor. Zero is the designed idle state (01 section 4), but it is still supplied, not assumed."
+      }
+    },
+    "scannerMaxReplicas": {
+      "type": "int",
+      "minValue": 1,
+      "metadata": {
+        "description": "Scanner replica ceiling. 01 section 2 publishes a per-band target; every value in that table is provisional and is not a deployment input."
+      }
+    },
+    "scannerQueueScaleRuleQueueLength": {
+      "type": "int",
+      "minValue": 1,
+      "metadata": {
+        "description": "Queue length per scanner replica for the KEDA scale rule."
+      }
+    },
+    "terminationGracePeriodSeconds": {
+      "type": "int",
+      "minValue": 1,
+      "metadata": {
+        "description": "Seconds a replica is given to drain on SIGTERM before the platform kills it. Both roles handle SIGTERM and exit 0 (task 2.3)."
+      }
+    },
+    "sqlDatabaseSku": {
+      "type": "object",
+      "metadata": {
+        "description": "Azure SQL database SKU. An object with name, tier and capacity - unselected here, because service tier and sizing stay provisional until bounded M2 evidence (decision D6, 01 section 2)."
+      }
+    },
+    "sqlDatabaseMaxSizeBytes": {
+      "type": "int",
+      "minValue": 1,
+      "metadata": {
+        "description": "Maximum database size in bytes."
+      }
+    },
+    "sqlAutoPauseDelayMinutes": {
+      "type": "int",
+      "minValue": -1,
+      "maxValue": 10080,
+      "metadata": {
+        "description": "Minutes of inactivity after which the serverless database auto-pauses, or -1 to disable auto-pausing.\nMicrosoft documents a minimum of 15 and a maximum of 10,080 (seven days); the 60-minute service\ndefault is deliberately NOT taken, because 01 section 2's between-sweeps cost claim rests on this\nvalue and a plan that does not state it is claiming a posture nobody chose.\n"
+      }
+    },
+    "sqlMinCapacityVCores": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Minimum vCores the serverless database always has allocated while it is online, as a decimal string\n(ARM types it as a number, and Bicep has no float literal - the same reason webContainerCpu is a\nstring). It sets the floor of the compute bill, so it is supplied, never assumed.\n"
+      }
+    },
+    "sqlBackupStorageRedundancy": {
+      "type": "string",
+      "allowedValues": [
+        "Geo",
+        "GeoZone",
+        "Local",
+        "Zone"
+      ],
+      "metadata": {
+        "description": "Where automated database backups are stored. Geo and GeoZone replicate this database's backups to the\npaired region and therefore OUT of the region the operator chose; Local and Zone do not. Required and\nunselected: this is a residency decision as much as a cost one, and the accepted Standard_ZRS choice\ncovers Lantern's blob artifacts only - it says nothing about SQL backups.\n"
+      }
+    },
+    "sqlEntraAdminLogin": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Display name of the Entra principal that owns the SQL server. Never a SQL login: this template creates no password anywhere."
+      }
+    },
+    "sqlEntraAdminObjectId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "metadata": {
+        "description": "Object id of that Entra principal."
+      }
+    },
+    "sqlEntraAdminPrincipalType": {
+      "type": "string",
+      "allowedValues": [
+        "User",
+        "Group",
+        "Application"
+      ],
+      "metadata": {
+        "description": "Whether that principal is a user, a group or an application."
+      }
+    },
+    "sqlPublicNetworkAccess": {
+      "type": "string",
+      "allowedValues": [
+        "Enabled",
+        "Disabled"
+      ],
+      "metadata": {
+        "description": "Whether the SQL server answers on its public endpoint. Required and unselected: private endpoints\nand VNet integration are deferred by Q4 until customer evidence justifies their operational cost,\nand which of the remaining postures a deployment takes is not a decision this template may make.\n"
+      }
+    },
+    "sqlAllowAzureServiceAccess": {
+      "type": "bool",
+      "metadata": {
+        "description": "Whether to create the \"allow Azure services\" firewall rule. Only meaningful when the public endpoint is enabled."
+      }
+    },
+    "storageAccountSku": {
+      "type": "string",
+      "allowedValues": [
+        "Standard_LRS",
+        "Standard_ZRS",
+        "Standard_GRS",
+        "Standard_GZRS"
+      ],
+      "metadata": {
+        "description": "Storage account SKU."
+      }
+    },
+    "keyVaultSku": {
+      "type": "string",
+      "allowedValues": [
+        "standard",
+        "premium"
+      ],
+      "metadata": {
+        "description": "Key Vault SKU."
+      }
+    },
+    "keyVaultSoftDeleteRetentionDays": {
+      "type": "int",
+      "minValue": 7,
+      "maxValue": 90,
+      "metadata": {
+        "description": "Soft-delete retention in days."
+      }
+    },
+    "keyVaultEnablePurgeProtection": {
+      "type": "bool",
+      "metadata": {
+        "description": "Whether purge protection is on. Irreversible once enabled, which is exactly why it is not defaulted."
+      }
+    },
+    "keyVaultPublicNetworkAccess": {
+      "type": "string",
+      "allowedValues": [
+        "Enabled",
+        "Disabled"
+      ],
+      "metadata": {
+        "description": "Whether the vault answers on its public endpoint."
+      }
+    },
+    "logAnalyticsSku": {
+      "type": "string",
+      "allowedValues": [
+        "PerGB2018",
+        "CapacityReservation"
+      ],
+      "metadata": {
+        "description": "Log Analytics SKU."
+      }
+    },
+    "logAnalyticsRetentionDays": {
+      "type": "int",
+      "minValue": 30,
+      "maxValue": 730,
+      "metadata": {
+        "description": "Log retention in days. 01 section 1.3 intends 90 to match the scan-log policy; the installer supplies it, this template does not assume it."
+      }
+    },
+    "logAnalyticsDailyQuotaGb": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "The workspace's daily ingestion ceiling in GB, as a decimal string, or \"-1\" for no ceiling. Required\nand unselected (M2 task 2.21, DISC-101): the environment's diagnostic setting forwards allLogs, so\nwithout a stated ceiling nothing in this deployment bounds what a log loop can be billed for - and a\nceiling is not a free win either, because Microsoft documents that when it is reached DATA COLLECTION\nSTOPS. Both answers are postures somebody has to choose; neither is taken by omission.\n\nThis template establishes no alerting and no behaviour at the cap. Whether reaching it should notify\nanyone is an operational decision this package does not make.\n"
+      }
+    },
+    "discoveryCredentialVaultUri": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Key Vault URI of the discovery application credential the SCANNER reads. A URI, never a value."
+      }
+    },
+    "signInCredentialVaultUri": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Key Vault URI of the sign-in application credential the WEB role reads. A URI, never a value."
+      }
+    },
+    "roleAssignmentMode": {
+      "type": "string",
+      "allowedValues": [
+        "InTemplate",
+        "DeclareOnly"
+      ],
+      "metadata": {
+        "description": "Whether this deployment creates the runtime role assignments or only declares them."
+      }
+    }
+  },
+  "variables": {
+    "bindingSuffix": "[uniqueString(parameters('deploymentId'), parameters('protectedTenantId'))]",
+    "names": {
+      "logAnalytics": "[format('{0}-law-{1}', parameters('namePrefix'), variables('bindingSuffix'))]",
+      "containerAppsEnvironment": "[format('{0}-env-{1}', parameters('namePrefix'), variables('bindingSuffix'))]",
+      "webApp": "[format('{0}-web-{1}', parameters('namePrefix'), variables('bindingSuffix'))]",
+      "scannerApp": "[format('{0}-scan-{1}', parameters('namePrefix'), variables('bindingSuffix'))]",
+      "webIdentity": "[format('{0}-id-web-{1}', parameters('namePrefix'), variables('bindingSuffix'))]",
+      "scannerIdentity": "[format('{0}-id-scan-{1}', parameters('namePrefix'), variables('bindingSuffix'))]",
+      "storageAccount": "[format('{0}st{1}', toLower(parameters('namePrefix')), variables('bindingSuffix'))]",
+      "keyVault": "[format('{0}kv{1}', parameters('namePrefix'), variables('bindingSuffix'))]",
+      "sqlServer": "[format('{0}-sql-{1}', toLower(parameters('namePrefix')), variables('bindingSuffix'))]",
+      "sqlDatabase": "lantern"
+    },
+    "bindingTags": {
+      "lantern-deployment-id": "[parameters('deploymentId')]",
+      "lantern-protected-tenant-id": "[parameters('protectedTenantId')]",
+      "lantern-environment-profile": "[parameters('environmentProfileId')]",
+      "lantern-environment-kind": "[parameters('environmentKind')]",
+      "lantern-version": "[parameters('releaseVersion')]"
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "lantern-identities",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[variables('bindingTags')]"
+          },
+          "webIdentityName": {
+            "value": "[variables('names').webIdentity]"
+          },
+          "scannerIdentityName": {
+            "value": "[variables('names').scannerIdentity]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.46.1.21595",
+              "templateHash": "16872308229746134099"
+            },
+            "description": "The two runtime identities, and nothing else.\n\nThey are separate on purpose (decision Q1: ingress, identity, scale, health, resource limits and\nlifecycle differ per role). One identity shared by both roles would mean the web role holds every\npermission the scanner needs and the scanner holds every permission the web role needs, and no role\nassignment could ever be narrowed without narrowing it for both.\n\nThis module grants nothing. It creates principals; modules/roles.bicep is where an assignment to one\nof them is written, always against an exact resource scope and an explicit role-definition input.\n"
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "metadata": {
+                "description": "The Azure region."
+              }
+            },
+            "tags": {
+              "type": "object",
+              "metadata": {
+                "description": "The deployment-binding tags every Lantern resource carries."
+              }
+            },
+            "webIdentityName": {
+              "type": "string",
+              "metadata": {
+                "description": "Name of the web role's user-assigned managed identity."
+              }
+            },
+            "scannerIdentityName": {
+              "type": "string",
+              "metadata": {
+                "description": "Name of the scanner role's user-assigned managed identity."
+              }
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+              "apiVersion": "2023-01-31",
+              "name": "[parameters('webIdentityName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]"
+            },
+            {
+              "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+              "apiVersion": "2023-01-31",
+              "name": "[parameters('scannerIdentityName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]"
+            }
+          ],
+          "outputs": {
+            "webIdentityResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "Resource id of the web identity."
+              },
+              "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('webIdentityName'))]"
+            },
+            "webIdentityPrincipalId": {
+              "type": "string",
+              "metadata": {
+                "description": "Entra object id of the web identity - the exact principal every web role assignment names."
+              },
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('webIdentityName')), '2023-01-31').principalId]"
+            },
+            "webIdentityClientId": {
+              "type": "string",
+              "metadata": {
+                "description": "Application (client) id of the web identity, which AZURE_CLIENT_ID pins so the SDK cannot pick a different one."
+              },
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('webIdentityName')), '2023-01-31').clientId]"
+            },
+            "scannerIdentityResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "Resource id of the scanner identity."
+              },
+              "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('scannerIdentityName'))]"
+            },
+            "scannerIdentityPrincipalId": {
+              "type": "string",
+              "metadata": {
+                "description": "Entra object id of the scanner identity."
+              },
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('scannerIdentityName')), '2023-01-31').principalId]"
+            },
+            "scannerIdentityClientId": {
+              "type": "string",
+              "metadata": {
+                "description": "Application (client) id of the scanner identity."
+              },
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('scannerIdentityName')), '2023-01-31').clientId]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "lantern-observability",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[variables('bindingTags')]"
+          },
+          "workspaceName": {
+            "value": "[variables('names').logAnalytics]"
+          },
+          "sku": {
+            "value": "[parameters('logAnalyticsSku')]"
+          },
+          "retentionInDays": {
+            "value": "[parameters('logAnalyticsRetentionDays')]"
+          },
+          "dailyQuotaGb": {
+            "value": "[parameters('logAnalyticsDailyQuotaGb')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.46.1.21595",
+              "templateHash": "15131751077052732361"
+            },
+            "description": "The deployment\\'s own Log Analytics workspace (01 section 1.3 row 6).\n\nThe Container Apps environment is wired to it through a diagnostic setting rather than through\nappLogsConfiguration\\'s logAnalyticsConfiguration, and that is a deliberate choice with a security\nconsequence: the logAnalyticsConfiguration shape requires the workspace\\'s SHARED KEY as a template\ninput, which would put a live credential into the deployment plan, the parameter file and every\nevidence bundle that quotes them. The azure-monitor destination needs no key at all.\n"
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "metadata": {
+                "description": "The Azure region."
+              }
+            },
+            "tags": {
+              "type": "object",
+              "metadata": {
+                "description": "The deployment-binding tags every Lantern resource carries."
+              }
+            },
+            "workspaceName": {
+              "type": "string",
+              "metadata": {
+                "description": "Workspace name."
+              }
+            },
+            "sku": {
+              "type": "string",
+              "metadata": {
+                "description": "Workspace SKU."
+              }
+            },
+            "retentionInDays": {
+              "type": "int",
+              "metadata": {
+                "description": "Retention in days."
+              }
+            },
+            "dailyQuotaGb": {
+              "type": "string",
+              "metadata": {
+                "description": "The daily ingestion ceiling in GB as a decimal string, or \"-1\" for no ceiling."
+              }
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/workspaces",
+              "apiVersion": "2023-09-01",
+              "name": "[parameters('workspaceName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "sku": {
+                  "name": "[parameters('sku')]"
+                },
+                "retentionInDays": "[parameters('retentionInDays')]",
+                "workspaceCapping": {
+                  "dailyQuotaGb": "[json(parameters('dailyQuotaGb'))]"
+                },
+                "features": {
+                  "disableLocalAuth": true
+                },
+                "publicNetworkAccessForIngestion": "Enabled",
+                "publicNetworkAccessForQuery": "Enabled"
+              }
+            }
+          ],
+          "outputs": {
+            "workspaceResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "Resource id of the workspace."
+              },
+              "value": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspaceName'))]"
+            },
+            "workspaceName": {
+              "type": "string",
+              "metadata": {
+                "description": "Workspace name."
+              },
+              "value": "[parameters('workspaceName')]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "lantern-data",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[variables('bindingTags')]"
+          },
+          "storageAccountName": {
+            "value": "[variables('names').storageAccount]"
+          },
+          "storageAccountSku": {
+            "value": "[parameters('storageAccountSku')]"
+          },
+          "keyVaultName": {
+            "value": "[variables('names').keyVault]"
+          },
+          "keyVaultSku": {
+            "value": "[parameters('keyVaultSku')]"
+          },
+          "keyVaultTenantId": {
+            "value": "[parameters('protectedTenantId')]"
+          },
+          "keyVaultSoftDeleteRetentionDays": {
+            "value": "[parameters('keyVaultSoftDeleteRetentionDays')]"
+          },
+          "keyVaultEnablePurgeProtection": {
+            "value": "[parameters('keyVaultEnablePurgeProtection')]"
+          },
+          "keyVaultPublicNetworkAccess": {
+            "value": "[parameters('keyVaultPublicNetworkAccess')]"
+          },
+          "sqlServerName": {
+            "value": "[variables('names').sqlServer]"
+          },
+          "sqlDatabaseName": {
+            "value": "[variables('names').sqlDatabase]"
+          },
+          "sqlDatabaseSku": {
+            "value": "[parameters('sqlDatabaseSku')]"
+          },
+          "sqlDatabaseMaxSizeBytes": {
+            "value": "[parameters('sqlDatabaseMaxSizeBytes')]"
+          },
+          "sqlAutoPauseDelayMinutes": {
+            "value": "[parameters('sqlAutoPauseDelayMinutes')]"
+          },
+          "sqlMinCapacityVCores": {
+            "value": "[parameters('sqlMinCapacityVCores')]"
+          },
+          "sqlBackupStorageRedundancy": {
+            "value": "[parameters('sqlBackupStorageRedundancy')]"
+          },
+          "sqlEntraAdminLogin": {
+            "value": "[parameters('sqlEntraAdminLogin')]"
+          },
+          "sqlEntraAdminObjectId": {
+            "value": "[parameters('sqlEntraAdminObjectId')]"
+          },
+          "sqlEntraAdminPrincipalType": {
+            "value": "[parameters('sqlEntraAdminPrincipalType')]"
+          },
+          "sqlAdminTenantId": {
+            "value": "[parameters('protectedTenantId')]"
+          },
+          "sqlPublicNetworkAccess": {
+            "value": "[parameters('sqlPublicNetworkAccess')]"
+          },
+          "sqlAllowAzureServiceAccess": {
+            "value": "[parameters('sqlAllowAzureServiceAccess')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.46.1.21595",
+              "templateHash": "12294164391027130364"
+            },
+            "description": "The three stateful services, and the relationship between them that decisions P1 and Q1 fix:\n\n  SQL is the sole durable authority for product state.\n  QUEUES carry transient signals only. A message is safe to lose and safe to see twice; losing every\n    message costs one reconciliation interval, never a scan (task 2.1).\n  BLOBS hold large or immutable artifacts that a tenant-bound SQL row REFERENCES. A blob is never an\n    alternate source of truth, and nothing reads a container to discover what work exists.\n\nThat is why exactly one queue is created here. The scan-wake signal is the only queue the product\nhas built (task 2.1); work items, remediation steps and the notification outbox are designed and\nunbuilt, and creating empty queues for them would put resources in a customer\\'s subscription that\nnothing writes to and nothing reads from.\n\nNo credential is created, stored or emitted anywhere in this module. The SQL server has no SQL\nlogin: it is Entra-only, so there is no administrator password to generate, hand over or leak. The\nstorage account refuses shared-key access outright, so its access keys - which exist whether we want\nthem or not - cannot be used to reach a queue or a blob. The vault is RBAC-authorized and this\ntemplate writes no secret into it.\n"
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "metadata": {
+                "description": "The Azure region."
+              }
+            },
+            "tags": {
+              "type": "object",
+              "metadata": {
+                "description": "The deployment-binding tags every Lantern resource carries."
+              }
+            },
+            "storageAccountName": {
+              "type": "string",
+              "metadata": {
+                "description": "Storage account name."
+              }
+            },
+            "storageAccountSku": {
+              "type": "string",
+              "metadata": {
+                "description": "Storage account SKU."
+              }
+            },
+            "keyVaultName": {
+              "type": "string",
+              "metadata": {
+                "description": "Key Vault name."
+              }
+            },
+            "keyVaultSku": {
+              "type": "string",
+              "metadata": {
+                "description": "Key Vault SKU."
+              }
+            },
+            "keyVaultTenantId": {
+              "type": "string",
+              "metadata": {
+                "description": "The tenant the vault authenticates against - the deployment's bound tenant, supplied, never read from ambient context."
+              }
+            },
+            "keyVaultSoftDeleteRetentionDays": {
+              "type": "int",
+              "metadata": {
+                "description": "Soft-delete retention in days."
+              }
+            },
+            "keyVaultEnablePurgeProtection": {
+              "type": "bool",
+              "metadata": {
+                "description": "Whether purge protection is enabled."
+              }
+            },
+            "keyVaultPublicNetworkAccess": {
+              "type": "string",
+              "metadata": {
+                "description": "Whether the vault answers on its public endpoint."
+              }
+            },
+            "sqlServerName": {
+              "type": "string",
+              "metadata": {
+                "description": "SQL logical server name."
+              }
+            },
+            "sqlDatabaseName": {
+              "type": "string",
+              "metadata": {
+                "description": "SQL database name."
+              }
+            },
+            "sqlDatabaseSku": {
+              "type": "object",
+              "metadata": {
+                "description": "SQL database SKU object."
+              }
+            },
+            "sqlDatabaseMaxSizeBytes": {
+              "type": "int",
+              "metadata": {
+                "description": "Maximum database size in bytes."
+              }
+            },
+            "sqlAutoPauseDelayMinutes": {
+              "type": "int",
+              "metadata": {
+                "description": "Minutes of inactivity before the serverless database auto-pauses, or -1 to disable it."
+              }
+            },
+            "sqlMinCapacityVCores": {
+              "type": "string",
+              "metadata": {
+                "description": "Minimum vCores allocated while the database is online, as a decimal string."
+              }
+            },
+            "sqlBackupStorageRedundancy": {
+              "type": "string",
+              "metadata": {
+                "description": "Where automated backups are stored. Geo and GeoZone leave the chosen region."
+              }
+            },
+            "sqlEntraAdminLogin": {
+              "type": "string",
+              "metadata": {
+                "description": "Display name of the Entra principal that administers the server."
+              }
+            },
+            "sqlEntraAdminObjectId": {
+              "type": "string",
+              "metadata": {
+                "description": "Object id of that principal."
+              }
+            },
+            "sqlEntraAdminPrincipalType": {
+              "type": "string",
+              "metadata": {
+                "description": "Whether that principal is a user, group or application."
+              }
+            },
+            "sqlAdminTenantId": {
+              "type": "string",
+              "metadata": {
+                "description": "The directory tenant the server authenticates its administrators against."
+              }
+            },
+            "sqlPublicNetworkAccess": {
+              "type": "string",
+              "metadata": {
+                "description": "Whether the server answers on its public endpoint."
+              }
+            },
+            "sqlAllowAzureServiceAccess": {
+              "type": "bool",
+              "metadata": {
+                "description": "Whether to create the \"allow Azure services\" firewall rule."
+              }
+            }
+          },
+          "variables": {
+            "blobContainerNames": [
+              "seed-documents",
+              "policy-documents",
+              "snapshots",
+              "reports",
+              "diagnostics"
+            ]
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Storage/storageAccounts",
+              "apiVersion": "2023-05-01",
+              "name": "[parameters('storageAccountName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "sku": {
+                "name": "[parameters('storageAccountSku')]"
+              },
+              "kind": "StorageV2",
+              "properties": {
+                "allowSharedKeyAccess": false,
+                "allowBlobPublicAccess": false,
+                "supportsHttpsTrafficOnly": true,
+                "minimumTlsVersion": "TLS1_2",
+                "defaultToOAuthAuthentication": true,
+                "publicNetworkAccess": "Enabled",
+                "networkAcls": {
+                  "bypass": "AzureServices",
+                  "defaultAction": "Allow"
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/queueServices",
+              "apiVersion": "2023-05-01",
+              "name": "[format('{0}/{1}', parameters('storageAccountName'), 'default')]",
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/queueServices/queues",
+              "apiVersion": "2023-05-01",
+              "name": "[format('{0}/{1}/{2}', parameters('storageAccountName'), 'default', 'lantern-scan-wake')]",
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/queueServices', parameters('storageAccountName'), 'default')]"
+              ]
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/blobServices",
+              "apiVersion": "2023-05-01",
+              "name": "[format('{0}/{1}', parameters('storageAccountName'), 'default')]",
+              "properties": {
+                "deleteRetentionPolicy": {
+                  "enabled": false
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]"
+              ]
+            },
+            {
+              "copy": {
+                "name": "blobContainers",
+                "count": "[length(variables('blobContainerNames'))]"
+              },
+              "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+              "apiVersion": "2023-05-01",
+              "name": "[format('{0}/{1}/{2}', parameters('storageAccountName'), 'default', variables('blobContainerNames')[copyIndex()])]",
+              "properties": {
+                "publicAccess": "None"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/blobServices', parameters('storageAccountName'), 'default')]"
+              ]
+            },
+            {
+              "type": "Microsoft.KeyVault/vaults",
+              "apiVersion": "2023-07-01",
+              "name": "[parameters('keyVaultName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "tenantId": "[parameters('keyVaultTenantId')]",
+                "sku": {
+                  "family": "A",
+                  "name": "[parameters('keyVaultSku')]"
+                },
+                "enableRbacAuthorization": true,
+                "enableSoftDelete": true,
+                "softDeleteRetentionInDays": "[parameters('keyVaultSoftDeleteRetentionDays')]",
+                "enablePurgeProtection": "[if(parameters('keyVaultEnablePurgeProtection'), true(), null())]",
+                "publicNetworkAccess": "[parameters('keyVaultPublicNetworkAccess')]",
+                "networkAcls": {
+                  "bypass": "AzureServices",
+                  "defaultAction": "Allow"
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Sql/servers",
+              "apiVersion": "2023-08-01-preview",
+              "name": "[parameters('sqlServerName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "version": "12.0",
+                "minimalTlsVersion": "1.2",
+                "publicNetworkAccess": "[parameters('sqlPublicNetworkAccess')]",
+                "administrators": {
+                  "administratorType": "ActiveDirectory",
+                  "principalType": "[parameters('sqlEntraAdminPrincipalType')]",
+                  "login": "[parameters('sqlEntraAdminLogin')]",
+                  "sid": "[parameters('sqlEntraAdminObjectId')]",
+                  "tenantId": "[parameters('sqlAdminTenantId')]",
+                  "azureADOnlyAuthentication": true
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Sql/servers/databases",
+              "apiVersion": "2023-08-01-preview",
+              "name": "[format('{0}/{1}', parameters('sqlServerName'), parameters('sqlDatabaseName'))]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "sku": "[parameters('sqlDatabaseSku')]",
+              "properties": {
+                "maxSizeBytes": "[parameters('sqlDatabaseMaxSizeBytes')]",
+                "collation": "Latin1_General_100_BIN2",
+                "autoPauseDelay": "[parameters('sqlAutoPauseDelayMinutes')]",
+                "minCapacity": "[json(parameters('sqlMinCapacityVCores'))]",
+                "requestedBackupStorageRedundancy": "[parameters('sqlBackupStorageRedundancy')]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Sql/servers', parameters('sqlServerName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('sqlAllowAzureServiceAccess')]",
+              "type": "Microsoft.Sql/servers/firewallRules",
+              "apiVersion": "2023-08-01-preview",
+              "name": "[format('{0}/{1}', parameters('sqlServerName'), 'AllowAllWindowsAzureIps')]",
+              "properties": {
+                "startIpAddress": "0.0.0.0",
+                "endIpAddress": "0.0.0.0"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Sql/servers', parameters('sqlServerName'))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "storageAccountResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "Resource id of the storage account."
+              },
+              "value": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]"
+            },
+            "storageAccountName": {
+              "type": "string",
+              "metadata": {
+                "description": "Storage account name."
+              },
+              "value": "[parameters('storageAccountName')]"
+            },
+            "queueServiceUri": {
+              "type": "string",
+              "metadata": {
+                "description": "The queue service endpoint the roles are configured with. An endpoint, not a credential."
+              },
+              "value": "[reference(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), '2023-05-01').primaryEndpoints.queue]"
+            },
+            "scanWakeQueueName": {
+              "type": "string",
+              "metadata": {
+                "description": "The one queue that exists."
+              },
+              "value": "lantern-scan-wake"
+            },
+            "blobContainerNames": {
+              "type": "array",
+              "metadata": {
+                "description": "The blob containers created, for the plan an administrator reviews."
+              },
+              "value": "[variables('blobContainerNames')]"
+            },
+            "keyVaultResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "Resource id of the Key Vault."
+              },
+              "value": "[resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName'))]"
+            },
+            "keyVaultName": {
+              "type": "string",
+              "metadata": {
+                "description": "Key Vault name."
+              },
+              "value": "[parameters('keyVaultName')]"
+            },
+            "sqlServerResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "Resource id of the SQL logical server."
+              },
+              "value": "[resourceId('Microsoft.Sql/servers', parameters('sqlServerName'))]"
+            },
+            "sqlServerFullyQualifiedDomainName": {
+              "type": "string",
+              "metadata": {
+                "description": "Fully qualified domain name of the SQL logical server."
+              },
+              "value": "[reference(resourceId('Microsoft.Sql/servers', parameters('sqlServerName')), '2023-08-01-preview').fullyQualifiedDomainName]"
+            },
+            "sqlDatabaseResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "Resource id of the database."
+              },
+              "value": "[resourceId('Microsoft.Sql/servers/databases', parameters('sqlServerName'), parameters('sqlDatabaseName'))]"
+            },
+            "sqlDatabaseName": {
+              "type": "string",
+              "metadata": {
+                "description": "Database name."
+              },
+              "value": "[parameters('sqlDatabaseName')]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "lantern-runtime",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[variables('bindingTags')]"
+          },
+          "environmentName": {
+            "value": "[variables('names').containerAppsEnvironment]"
+          },
+          "webAppName": {
+            "value": "[variables('names').webApp]"
+          },
+          "scannerAppName": {
+            "value": "[variables('names').scannerApp]"
+          },
+          "logAnalyticsWorkspaceResourceId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-observability'), '2025-04-01').outputs.workspaceResourceId.value]"
+          },
+          "containerImageRepository": {
+            "value": "[parameters('containerImageRepository')]"
+          },
+          "containerImageDigest": {
+            "value": "[parameters('containerImageDigest')]"
+          },
+          "webIdentityResourceId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.webIdentityResourceId.value]"
+          },
+          "webIdentityClientId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.webIdentityClientId.value]"
+          },
+          "scannerIdentityResourceId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.scannerIdentityResourceId.value]"
+          },
+          "scannerIdentityClientId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.scannerIdentityClientId.value]"
+          },
+          "signInCredentialVaultUri": {
+            "value": "[parameters('signInCredentialVaultUri')]"
+          },
+          "discoveryCredentialVaultUri": {
+            "value": "[parameters('discoveryCredentialVaultUri')]"
+          },
+          "deploymentId": {
+            "value": "[parameters('deploymentId')]"
+          },
+          "protectedTenantId": {
+            "value": "[parameters('protectedTenantId')]"
+          },
+          "expectedSubscriptionId": {
+            "value": "[parameters('expectedSubscriptionId')]"
+          },
+          "expectedResourceGroupName": {
+            "value": "[parameters('expectedResourceGroupName')]"
+          },
+          "environmentProfileId": {
+            "value": "[parameters('environmentProfileId')]"
+          },
+          "environmentKind": {
+            "value": "[parameters('environmentKind')]"
+          },
+          "hostEnvironment": {
+            "value": "[parameters('hostEnvironment')]"
+          },
+          "permittedExecutionModes": {
+            "value": "[parameters('permittedExecutionModes')]"
+          },
+          "mutationPolicy": {
+            "value": "[parameters('mutationPolicy')]"
+          },
+          "signInCallbackPath": {
+            "value": "[parameters('signInCallbackPath')]"
+          },
+          "discoveryApplicationClientId": {
+            "value": "[parameters('discoveryApplicationClientId')]"
+          },
+          "sqlServerFullyQualifiedDomainName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-data'), '2025-04-01').outputs.sqlServerFullyQualifiedDomainName.value]"
+          },
+          "sqlDatabaseName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-data'), '2025-04-01').outputs.sqlDatabaseName.value]"
+          },
+          "queueServiceUri": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-data'), '2025-04-01').outputs.queueServiceUri.value]"
+          },
+          "storageAccountName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-data'), '2025-04-01').outputs.storageAccountName.value]"
+          },
+          "scanWakeQueueName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-data'), '2025-04-01').outputs.scanWakeQueueName.value]"
+          },
+          "webContainerCpu": {
+            "value": "[parameters('webContainerCpu')]"
+          },
+          "webContainerMemory": {
+            "value": "[parameters('webContainerMemory')]"
+          },
+          "webMinReplicas": {
+            "value": "[parameters('webMinReplicas')]"
+          },
+          "webMaxReplicas": {
+            "value": "[parameters('webMaxReplicas')]"
+          },
+          "webScaleRuleConcurrentRequests": {
+            "value": "[parameters('webScaleRuleConcurrentRequests')]"
+          },
+          "scannerContainerCpu": {
+            "value": "[parameters('scannerContainerCpu')]"
+          },
+          "scannerContainerMemory": {
+            "value": "[parameters('scannerContainerMemory')]"
+          },
+          "scannerMinReplicas": {
+            "value": "[parameters('scannerMinReplicas')]"
+          },
+          "scannerMaxReplicas": {
+            "value": "[parameters('scannerMaxReplicas')]"
+          },
+          "scannerQueueScaleRuleQueueLength": {
+            "value": "[parameters('scannerQueueScaleRuleQueueLength')]"
+          },
+          "terminationGracePeriodSeconds": {
+            "value": "[parameters('terminationGracePeriodSeconds')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.46.1.21595",
+              "templateHash": "5327064719335300304"
+            },
+            "description": "The Container Apps environment and the two Container Apps.\n\nONE image feeds both. containerImage below is a single variable, composed once from a repository and\na digest, and both containers reference that same variable - so the web half and the scanner half of\na deployment cannot come from different builds. What differs is the ROLE SELECTION, and it is\nexplicit on both sides: LANTERN_ROLE is matched exactly by the entrypoint, and an absent, ambiguous\nor mis-cased value exits 78 before either role\\'s process starts (task 2.3).\n\nINGRESS IS THE OTHER ASYMMETRY. The web app has one external ingress; the scanner app has no\ningress block at all - not a disabled one, not an internal one. TLS terminates at that ingress and\nthe container holds no certificate: the image listens on plain HTTP 8080 and makes no in-container\nTLS claim, so Q4\\'s \"one authenticated public HTTPS endpoint\" is a property of this resource.\n\nIDENTITY IS THE THIRD, and since M2 task 2.10 it is stated to the RUNTIME and not only to the\nplatform. Each app carries exactly one user-assigned managed identity, they are different\nprincipals, and each role is told its own client id under\nLantern__Runtime__ManagedIdentityClientId. That value is not a convenience: the running product\nconstructs its queue client from a ManagedIdentityCredential pinned to it and from nothing else -\nno credential chain, no developer identity, no environment secret, no account key, no connection\nstring - and refuses to start if it is absent, malformed, or disagrees with the identity the SQL\nconnection string beside it authenticates as. What the platform assigns and what the process\nbelieves it is are therefore the same fact, checked rather than assumed.\n\nTHE ENVIRONMENT TYPE IS THE FOURTH, and since M2 task 2.22 it is stated rather than inherited. The\nmanaged environment declares exactly one workload profile - the Consumption profile, by Azure\\'s own\nfixed name and type - so this is a workload-profiles environment and not the legacy Consumption-only\none. Which of the two an install produced used to be unknowable from this repository, and the two\ndiffer in the per-replica CPU and memory ceiling every sizing candidate is bounded against. It is\nnot a parameter and there is no Dedicated profile: see the environment resource below for why both\nof those are decisions rather than template edits.\n\nWHAT CONTAINER APPS CANNOT EXPRESS, stated plainly rather than quietly dropped:\n\n  * readOnlyRootFilesystem and runAsNonRoot have NO representation in the containerApps resource\n    schema. There is no securityContext. The image itself runs as uid 1654 and never needs root, so\n    the non-root half is a property of the artifact; the read-only root filesystem half is proven\n    under Docker by tools/ci/container-proof.sh and is NOT expressible here. This is a genuine\n    platform limitation and it is not worked around.\n  * The two writable mounts ARE expressible, as EmptyDir volumes, and they are EPHEMERAL: they die\n    with the replica. That is the half of the privacy posture this template can carry.\n  * A PER-VOLUME SIZE BOUND IS NOT EXPRESSIBLE. The container proof runs the image under Docker with\n    two size-capped tmpfs mounts; Container Apps has no equivalent. The volume type's mountOptions\n    property configures Azure Files and NFS mounts and is NOT an EmptyDir quota, so writing one here\n    would look like an enforced cap and be nothing of the kind. An EmptyDir volume draws on the\n    replica's ephemeral storage allocation, which the platform derives from its CPU and memory - a\n    bound, but not one this template states and not one per volume. It is therefore NOT claimed. A\n    test asserts these volumes carry no mountOptions at all, so the misleading version cannot come\n    back by accident.\n  * The scanner has no listener, so it can carry no HTTP or TCP probe. It is given no probes at all,\n    deliberately: a probe against a role with no socket would either be a lie or a crash loop. Its\n    health signal is process liveness, and a refused configuration ends the process (task 2.3).\n"
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "metadata": {
+                "description": "The Azure region."
+              }
+            },
+            "tags": {
+              "type": "object",
+              "metadata": {
+                "description": "The deployment-binding tags every Lantern resource carries."
+              }
+            },
+            "environmentName": {
+              "type": "string",
+              "metadata": {
+                "description": "Container Apps environment name."
+              }
+            },
+            "webAppName": {
+              "type": "string",
+              "metadata": {
+                "description": "Web Container App name."
+              }
+            },
+            "scannerAppName": {
+              "type": "string",
+              "metadata": {
+                "description": "Scanner Container App name."
+              }
+            },
+            "logAnalyticsWorkspaceResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "Log Analytics workspace this environment's diagnostics flow to."
+              }
+            },
+            "containerImageRepository": {
+              "type": "string",
+              "metadata": {
+                "description": "Registry and repository, with no tag and no digest."
+              }
+            },
+            "containerImageDigest": {
+              "type": "string",
+              "metadata": {
+                "description": "The image digest, \"sha256:\" plus 64 hexadecimal characters."
+              }
+            },
+            "webIdentityResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "Resource id of the web identity."
+              }
+            },
+            "webIdentityClientId": {
+              "type": "string",
+              "metadata": {
+                "description": "Client id of the web identity."
+              }
+            },
+            "scannerIdentityResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "Resource id of the scanner identity."
+              }
+            },
+            "scannerIdentityClientId": {
+              "type": "string",
+              "metadata": {
+                "description": "Client id of the scanner identity."
+              }
+            },
+            "signInCredentialVaultUri": {
+              "type": "string",
+              "metadata": {
+                "description": "Key Vault URI of the sign-in application credential."
+              }
+            },
+            "discoveryCredentialVaultUri": {
+              "type": "string",
+              "metadata": {
+                "description": "Key Vault URI of the discovery application credential."
+              }
+            },
+            "deploymentId": {
+              "type": "string",
+              "metadata": {
+                "description": "The deployment binding: deployment id."
+              }
+            },
+            "protectedTenantId": {
+              "type": "string",
+              "metadata": {
+                "description": "The deployment binding: protected Microsoft 365 tenant, which is also the Azure directory tenant."
+              }
+            },
+            "expectedSubscriptionId": {
+              "type": "string",
+              "metadata": {
+                "description": "The subscription this plan was reviewed for."
+              }
+            },
+            "expectedResourceGroupName": {
+              "type": "string",
+              "metadata": {
+                "description": "The resource group this plan was reviewed for."
+              }
+            },
+            "environmentProfileId": {
+              "type": "string",
+              "metadata": {
+                "description": "The environment profile id both roles select."
+              }
+            },
+            "environmentKind": {
+              "type": "string",
+              "metadata": {
+                "description": "The environment kind. Reference only."
+              }
+            },
+            "hostEnvironment": {
+              "type": "string",
+              "metadata": {
+                "description": "The .NET host environment both roles run under."
+              }
+            },
+            "permittedExecutionModes": {
+              "type": "array",
+              "metadata": {
+                "description": "The execution modes the deployed profile permits."
+              }
+            },
+            "mutationPolicy": {
+              "type": "string",
+              "metadata": {
+                "description": "Whether any mutating mode may run."
+              }
+            },
+            "signInCallbackPath": {
+              "type": "string",
+              "metadata": {
+                "description": "OIDC callback path."
+              }
+            },
+            "discoveryApplicationClientId": {
+              "type": "string",
+              "metadata": {
+                "description": "Discovery / sign-in application client id."
+              }
+            },
+            "sqlServerFullyQualifiedDomainName": {
+              "type": "string",
+              "metadata": {
+                "description": "Fully qualified domain name of the SQL logical server."
+              }
+            },
+            "sqlDatabaseName": {
+              "type": "string",
+              "metadata": {
+                "description": "Database name."
+              }
+            },
+            "queueServiceUri": {
+              "type": "string",
+              "metadata": {
+                "description": "Queue service endpoint."
+              }
+            },
+            "storageAccountName": {
+              "type": "string",
+              "metadata": {
+                "description": "Storage account name, for the scanner's queue-depth scale rule."
+              }
+            },
+            "scanWakeQueueName": {
+              "type": "string",
+              "metadata": {
+                "description": "The scan-wake queue name."
+              }
+            },
+            "webContainerCpu": {
+              "type": "string",
+              "metadata": {
+                "description": "Web container CPU cores, as a decimal string."
+              }
+            },
+            "webContainerMemory": {
+              "type": "string",
+              "metadata": {
+                "description": "Web container memory."
+              }
+            },
+            "webMinReplicas": {
+              "type": "int",
+              "metadata": {
+                "description": "Web replica floor."
+              }
+            },
+            "webMaxReplicas": {
+              "type": "int",
+              "metadata": {
+                "description": "Web replica ceiling."
+              }
+            },
+            "webScaleRuleConcurrentRequests": {
+              "type": "int",
+              "metadata": {
+                "description": "Concurrent requests per web replica for the HTTP scale rule."
+              }
+            },
+            "scannerContainerCpu": {
+              "type": "string",
+              "metadata": {
+                "description": "Scanner container CPU cores, as a decimal string."
+              }
+            },
+            "scannerContainerMemory": {
+              "type": "string",
+              "metadata": {
+                "description": "Scanner container memory."
+              }
+            },
+            "scannerMinReplicas": {
+              "type": "int",
+              "metadata": {
+                "description": "Scanner replica floor."
+              }
+            },
+            "scannerMaxReplicas": {
+              "type": "int",
+              "metadata": {
+                "description": "Scanner replica ceiling."
+              }
+            },
+            "scannerQueueScaleRuleQueueLength": {
+              "type": "int",
+              "metadata": {
+                "description": "Queue length per scanner replica."
+              }
+            },
+            "terminationGracePeriodSeconds": {
+              "type": "int",
+              "metadata": {
+                "description": "Drain window on SIGTERM, in seconds."
+              }
+            }
+          },
+          "variables": {
+            "copy": [
+              {
+                "name": "permittedModeEnvironment",
+                "count": "[length(parameters('permittedExecutionModes'))]",
+                "input": {
+                  "name": "[format('{0}__PermittedExecutionModes__{1}', variables('profileKeyPrefix'), copyIndex('permittedModeEnvironment'))]",
+                  "value": "[parameters('permittedExecutionModes')[copyIndex('permittedModeEnvironment')]]"
+                }
+              }
+            ],
+            "containerImage": "[format('{0}@{1}', parameters('containerImageRepository'), parameters('containerImageDigest'))]",
+            "webContainerPort": 8080,
+            "lanternHomePath": "/var/lantern",
+            "ephemeralVolumes": [
+              {
+                "name": "tmp",
+                "storageType": "EmptyDir"
+              },
+              {
+                "name": "lantern-home",
+                "storageType": "EmptyDir"
+              }
+            ],
+            "ephemeralVolumeMounts": [
+              {
+                "volumeName": "tmp",
+                "mountPath": "/tmp"
+              },
+              {
+                "volumeName": "lantern-home",
+                "mountPath": "[variables('lanternHomePath')]"
+              }
+            ],
+            "profileKeyPrefix": "[format('Lantern__Environments__{0}', parameters('environmentProfileId'))]",
+            "sqlConnectionStringPrefix": "[format('Server=tcp:{0},1433;Initial Catalog={1};Encrypt=True;TrustServerCertificate=False;Connect Timeout=30;Authentication=Active Directory Managed Identity;User Id=', parameters('sqlServerFullyQualifiedDomainName'), parameters('sqlDatabaseName'))]",
+            "webBindingEnvironment": [
+              {
+                "name": "Lantern__Deployment__Id",
+                "value": "[parameters('deploymentId')]"
+              },
+              {
+                "name": "Lantern__Deployment__ProtectedTenantId",
+                "value": "[parameters('protectedTenantId')]"
+              },
+              {
+                "name": "Lantern__Deployment__AzureDirectoryTenantId",
+                "value": "[parameters('protectedTenantId')]"
+              },
+              {
+                "name": "Lantern__Persistence__Provider",
+                "value": "Sql"
+              },
+              {
+                "name": "Lantern__Persistence__Sql__ConnectionString",
+                "value": "[format('{0}{1};', variables('sqlConnectionStringPrefix'), parameters('webIdentityClientId'))]"
+              },
+              {
+                "name": "Lantern__Queue__Provider",
+                "value": "AzureStorageQueue"
+              },
+              {
+                "name": "Lantern__Queue__ServiceUri",
+                "value": "[parameters('queueServiceUri')]"
+              },
+              {
+                "name": "Lantern__Queue__Name",
+                "value": "[parameters('scanWakeQueueName')]"
+              },
+              {
+                "name": "Lantern__Runtime__ManagedIdentityClientId",
+                "value": "[parameters('webIdentityClientId')]"
+              },
+              {
+                "name": "AZURE_CLIENT_ID",
+                "value": "[parameters('webIdentityClientId')]"
+              }
+            ],
+            "scannerBindingEnvironment": [
+              {
+                "name": "Lantern__Deployment__Id",
+                "value": "[parameters('deploymentId')]"
+              },
+              {
+                "name": "Lantern__Deployment__ProtectedTenantId",
+                "value": "[parameters('protectedTenantId')]"
+              },
+              {
+                "name": "Lantern__Deployment__AzureDirectoryTenantId",
+                "value": "[parameters('protectedTenantId')]"
+              },
+              {
+                "name": "Lantern__Persistence__Provider",
+                "value": "Sql"
+              },
+              {
+                "name": "Lantern__Persistence__Sql__ConnectionString",
+                "value": "[format('{0}{1};', variables('sqlConnectionStringPrefix'), parameters('scannerIdentityClientId'))]"
+              },
+              {
+                "name": "Lantern__Queue__Provider",
+                "value": "AzureStorageQueue"
+              },
+              {
+                "name": "Lantern__Queue__ServiceUri",
+                "value": "[parameters('queueServiceUri')]"
+              },
+              {
+                "name": "Lantern__Queue__Name",
+                "value": "[parameters('scanWakeQueueName')]"
+              },
+              {
+                "name": "Lantern__Runtime__ManagedIdentityClientId",
+                "value": "[parameters('scannerIdentityClientId')]"
+              },
+              {
+                "name": "AZURE_CLIENT_ID",
+                "value": "[parameters('scannerIdentityClientId')]"
+              }
+            ],
+            "webRoleEnvironment": [
+              {
+                "name": "LANTERN_ROLE",
+                "value": "web"
+              },
+              {
+                "name": "ASPNETCORE_ENVIRONMENT",
+                "value": "[parameters('hostEnvironment')]"
+              },
+              {
+                "name": "DOTNET_ENVIRONMENT",
+                "value": "[parameters('hostEnvironment')]"
+              }
+            ],
+            "scannerRoleEnvironment": [
+              {
+                "name": "LANTERN_ROLE",
+                "value": "scanner"
+              },
+              {
+                "name": "ASPNETCORE_ENVIRONMENT",
+                "value": "[parameters('hostEnvironment')]"
+              },
+              {
+                "name": "DOTNET_ENVIRONMENT",
+                "value": "[parameters('hostEnvironment')]"
+              }
+            ],
+            "webAuthEnvironment": [
+              {
+                "name": "Lantern__Auth__Mode",
+                "value": "Entra"
+              },
+              {
+                "name": "Lantern__Auth__Entra__Instance",
+                "value": "https://login.microsoftonline.com/"
+              },
+              {
+                "name": "Lantern__Auth__Entra__TenantId",
+                "value": "[parameters('protectedTenantId')]"
+              },
+              {
+                "name": "Lantern__Auth__Entra__ClientId",
+                "value": "[parameters('discoveryApplicationClientId')]"
+              },
+              {
+                "name": "Lantern__Auth__Entra__CallbackPath",
+                "value": "[parameters('signInCallbackPath')]"
+              },
+              {
+                "name": "Lantern__Auth__Entra__ClientSecret",
+                "secretRef": "signin-client-credential"
+              }
+            ],
+            "scannerCredentialEnvironment": [
+              {
+                "name": "Lantern__Discovery__ClientSecret",
+                "secretRef": "discovery-client-credential"
+              }
+            ]
+          },
+          "resources": [
+            {
+              "type": "Microsoft.App/managedEnvironments",
+              "apiVersion": "2025-01-01",
+              "name": "[parameters('environmentName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "appLogsConfiguration": {
+                  "destination": "azure-monitor"
+                },
+                "workloadProfiles": [
+                  {
+                    "name": "Consumption",
+                    "workloadProfileType": "Consumption"
+                  }
+                ],
+                "zoneRedundant": false
+              }
+            },
+            {
+              "type": "Microsoft.Insights/diagnosticSettings",
+              "apiVersion": "2021-05-01-preview",
+              "scope": "[resourceId('Microsoft.App/managedEnvironments', parameters('environmentName'))]",
+              "name": "lantern-environment-logs",
+              "properties": {
+                "workspaceId": "[parameters('logAnalyticsWorkspaceResourceId')]",
+                "logs": [
+                  {
+                    "categoryGroup": "allLogs",
+                    "enabled": true
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.App/managedEnvironments', parameters('environmentName'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.App/containerApps",
+              "apiVersion": "2025-01-01",
+              "name": "[parameters('webAppName')]",
+              "location": "[parameters('location')]",
+              "tags": "[union(parameters('tags'), createObject('lantern-role', 'web'))]",
+              "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                  "[format('{0}', parameters('webIdentityResourceId'))]": {}
+                }
+              },
+              "properties": {
+                "environmentId": "[resourceId('Microsoft.App/managedEnvironments', parameters('environmentName'))]",
+                "configuration": {
+                  "activeRevisionsMode": "Single",
+                  "ingress": {
+                    "external": true,
+                    "targetPort": "[variables('webContainerPort')]",
+                    "exposedPort": 0,
+                    "transport": "auto",
+                    "allowInsecure": false,
+                    "traffic": [
+                      {
+                        "latestRevision": true,
+                        "weight": 100
+                      }
+                    ]
+                  },
+                  "secrets": [
+                    {
+                      "name": "signin-client-credential",
+                      "keyVaultUrl": "[parameters('signInCredentialVaultUri')]",
+                      "identity": "[parameters('webIdentityResourceId')]"
+                    }
+                  ]
+                },
+                "template": {
+                  "terminationGracePeriodSeconds": "[parameters('terminationGracePeriodSeconds')]",
+                  "containers": [
+                    {
+                      "name": "lantern-web",
+                      "image": "[variables('containerImage')]",
+                      "resources": {
+                        "cpu": "[json(parameters('webContainerCpu'))]",
+                        "memory": "[parameters('webContainerMemory')]"
+                      },
+                      "env": "[concat(variables('webRoleEnvironment'), createArray(createObject('name', 'Lantern__Environment__ProfileId', 'value', parameters('environmentProfileId')), createObject('name', 'Lantern__Environment__Home', 'value', variables('lanternHomePath')), createObject('name', format('{0}__SchemaVersion', variables('profileKeyPrefix')), 'value', '1'), createObject('name', format('{0}__AzureCloud', variables('profileKeyPrefix')), 'value', 'AzureCloud'), createObject('name', format('{0}__EnvironmentKind', variables('profileKeyPrefix')), 'value', parameters('environmentKind')), createObject('name', format('{0}__TopologyKind', variables('profileKeyPrefix')), 'value', 'SameTenant'), createObject('name', format('{0}__BoundTenantId', variables('profileKeyPrefix')), 'value', parameters('protectedTenantId')), createObject('name', format('{0}__ExpectedM365TenantId', variables('profileKeyPrefix')), 'value', parameters('protectedTenantId')), createObject('name', format('{0}__ExpectedAzureTenantId', variables('profileKeyPrefix')), 'value', parameters('protectedTenantId')), createObject('name', format('{0}__SubscriptionId', variables('profileKeyPrefix')), 'value', parameters('expectedSubscriptionId')), createObject('name', format('{0}__AllowedResourceGroup', variables('profileKeyPrefix')), 'value', parameters('expectedResourceGroupName')), createObject('name', format('{0}__Applications__Discovery__AppId', variables('profileKeyPrefix')), 'value', parameters('discoveryApplicationClientId')), createObject('name', format('{0}__Applications__Discovery__HomeTenantId', variables('profileKeyPrefix')), 'value', parameters('protectedTenantId')), createObject('name', format('{0}__Applications__Discovery__Audience', variables('profileKeyPrefix')), 'value', 'AzureADMyOrg'), createObject('name', format('{0}__Applications__Discovery__Purpose', variables('profileKeyPrefix')), 'value', 'Discovery and console sign-in'), createObject('name', format('{0}__BrowserAuth__Origin', variables('profileKeyPrefix')), 'value', format('https://{0}.{1}', parameters('webAppName'), reference(resourceId('Microsoft.App/managedEnvironments', parameters('environmentName')), '2025-01-01').defaultDomain)), createObject('name', format('{0}__BrowserAuth__RedirectPath', variables('profileKeyPrefix')), 'value', parameters('signInCallbackPath')), createObject('name', format('{0}__MutationPolicy', variables('profileKeyPrefix')), 'value', parameters('mutationPolicy'))), variables('permittedModeEnvironment'), variables('webBindingEnvironment'), variables('webAuthEnvironment'))]",
+                      "probes": [
+                        {
+                          "type": "Liveness",
+                          "httpGet": {
+                            "path": "/health",
+                            "port": "[variables('webContainerPort')]",
+                            "scheme": "HTTP"
+                          }
+                        },
+                        {
+                          "type": "Readiness",
+                          "httpGet": {
+                            "path": "/health",
+                            "port": "[variables('webContainerPort')]",
+                            "scheme": "HTTP"
+                          }
+                        }
+                      ],
+                      "volumeMounts": "[variables('ephemeralVolumeMounts')]"
+                    }
+                  ],
+                  "scale": {
+                    "minReplicas": "[parameters('webMinReplicas')]",
+                    "maxReplicas": "[parameters('webMaxReplicas')]",
+                    "rules": [
+                      {
+                        "name": "http-concurrency",
+                        "http": {
+                          "metadata": {
+                            "concurrentRequests": "[string(parameters('webScaleRuleConcurrentRequests'))]"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "volumes": "[variables('ephemeralVolumes')]"
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.App/managedEnvironments', parameters('environmentName'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.App/containerApps",
+              "apiVersion": "2025-01-01",
+              "name": "[parameters('scannerAppName')]",
+              "location": "[parameters('location')]",
+              "tags": "[union(parameters('tags'), createObject('lantern-role', 'scanner'))]",
+              "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                  "[format('{0}', parameters('scannerIdentityResourceId'))]": {}
+                }
+              },
+              "properties": {
+                "environmentId": "[resourceId('Microsoft.App/managedEnvironments', parameters('environmentName'))]",
+                "configuration": {
+                  "activeRevisionsMode": "Single",
+                  "secrets": [
+                    {
+                      "name": "discovery-client-credential",
+                      "keyVaultUrl": "[parameters('discoveryCredentialVaultUri')]",
+                      "identity": "[parameters('scannerIdentityResourceId')]"
+                    }
+                  ]
+                },
+                "template": {
+                  "terminationGracePeriodSeconds": "[parameters('terminationGracePeriodSeconds')]",
+                  "containers": [
+                    {
+                      "name": "lantern-scanner",
+                      "image": "[variables('containerImage')]",
+                      "resources": {
+                        "cpu": "[json(parameters('scannerContainerCpu'))]",
+                        "memory": "[parameters('scannerContainerMemory')]"
+                      },
+                      "env": "[concat(variables('scannerRoleEnvironment'), createArray(createObject('name', 'Lantern__Environment__ProfileId', 'value', parameters('environmentProfileId')), createObject('name', 'Lantern__Environment__Home', 'value', variables('lanternHomePath')), createObject('name', format('{0}__SchemaVersion', variables('profileKeyPrefix')), 'value', '1'), createObject('name', format('{0}__AzureCloud', variables('profileKeyPrefix')), 'value', 'AzureCloud'), createObject('name', format('{0}__EnvironmentKind', variables('profileKeyPrefix')), 'value', parameters('environmentKind')), createObject('name', format('{0}__TopologyKind', variables('profileKeyPrefix')), 'value', 'SameTenant'), createObject('name', format('{0}__BoundTenantId', variables('profileKeyPrefix')), 'value', parameters('protectedTenantId')), createObject('name', format('{0}__ExpectedM365TenantId', variables('profileKeyPrefix')), 'value', parameters('protectedTenantId')), createObject('name', format('{0}__ExpectedAzureTenantId', variables('profileKeyPrefix')), 'value', parameters('protectedTenantId')), createObject('name', format('{0}__SubscriptionId', variables('profileKeyPrefix')), 'value', parameters('expectedSubscriptionId')), createObject('name', format('{0}__AllowedResourceGroup', variables('profileKeyPrefix')), 'value', parameters('expectedResourceGroupName')), createObject('name', format('{0}__Applications__Discovery__AppId', variables('profileKeyPrefix')), 'value', parameters('discoveryApplicationClientId')), createObject('name', format('{0}__Applications__Discovery__HomeTenantId', variables('profileKeyPrefix')), 'value', parameters('protectedTenantId')), createObject('name', format('{0}__Applications__Discovery__Audience', variables('profileKeyPrefix')), 'value', 'AzureADMyOrg'), createObject('name', format('{0}__Applications__Discovery__Purpose', variables('profileKeyPrefix')), 'value', 'Discovery and console sign-in'), createObject('name', format('{0}__BrowserAuth__Origin', variables('profileKeyPrefix')), 'value', format('https://{0}.{1}', parameters('webAppName'), reference(resourceId('Microsoft.App/managedEnvironments', parameters('environmentName')), '2025-01-01').defaultDomain)), createObject('name', format('{0}__BrowserAuth__RedirectPath', variables('profileKeyPrefix')), 'value', parameters('signInCallbackPath')), createObject('name', format('{0}__MutationPolicy', variables('profileKeyPrefix')), 'value', parameters('mutationPolicy'))), variables('permittedModeEnvironment'), variables('scannerBindingEnvironment'), variables('scannerCredentialEnvironment'))]",
+                      "volumeMounts": "[variables('ephemeralVolumeMounts')]"
+                    }
+                  ],
+                  "scale": {
+                    "minReplicas": "[parameters('scannerMinReplicas')]",
+                    "maxReplicas": "[parameters('scannerMaxReplicas')]",
+                    "rules": [
+                      {
+                        "name": "scan-wake-queue-depth",
+                        "azureQueue": {
+                          "accountName": "[parameters('storageAccountName')]",
+                          "queueName": "[parameters('scanWakeQueueName')]",
+                          "queueLength": "[parameters('scannerQueueScaleRuleQueueLength')]",
+                          "identity": "[parameters('scannerIdentityResourceId')]"
+                        }
+                      }
+                    ]
+                  },
+                  "volumes": "[variables('ephemeralVolumes')]"
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.App/managedEnvironments', parameters('environmentName'))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "environmentResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "Resource id of the Container Apps environment."
+              },
+              "value": "[resourceId('Microsoft.App/managedEnvironments', parameters('environmentName'))]"
+            },
+            "environmentDefaultDomain": {
+              "type": "string",
+              "metadata": {
+                "description": "The environment's default domain, which the deployment origin is built from."
+              },
+              "value": "[reference(resourceId('Microsoft.App/managedEnvironments', parameters('environmentName')), '2025-01-01').defaultDomain]"
+            },
+            "webAppResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "Resource id of the web Container App."
+              },
+              "value": "[resourceId('Microsoft.App/containerApps', parameters('webAppName'))]"
+            },
+            "webAppFqdn": {
+              "type": "string",
+              "metadata": {
+                "description": "The web role's public FQDN."
+              },
+              "value": "[reference(resourceId('Microsoft.App/containerApps', parameters('webAppName')), '2025-01-01').configuration.ingress.fqdn]"
+            },
+            "deploymentOrigin": {
+              "type": "string",
+              "metadata": {
+                "description": "The deployment origin both the profile and an administrator use."
+              },
+              "value": "[format('https://{0}.{1}', parameters('webAppName'), reference(resourceId('Microsoft.App/managedEnvironments', parameters('environmentName')), '2025-01-01').defaultDomain)]"
+            },
+            "scannerAppResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "Resource id of the scanner Container App."
+              },
+              "value": "[resourceId('Microsoft.App/containerApps', parameters('scannerAppName'))]"
+            },
+            "containerImage": {
+              "type": "string",
+              "metadata": {
+                "description": "The single image reference both roles run, digest-pinned."
+              },
+              "value": "[variables('containerImage')]"
+            },
+            "environmentDiagnosticsResourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "The diagnostic setting wiring the environment to Log Analytics."
+              },
+              "value": "[extensionResourceId(resourceId('Microsoft.App/managedEnvironments', parameters('environmentName')), 'Microsoft.Insights/diagnosticSettings', 'lantern-environment-logs')]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'lantern-data')]",
+        "[resourceId('Microsoft.Resources/deployments', 'lantern-identities')]",
+        "[resourceId('Microsoft.Resources/deployments', 'lantern-observability')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "lantern-roles",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "roleAssignmentMode": {
+            "value": "[parameters('roleAssignmentMode')]"
+          },
+          "webPrincipalId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.webIdentityPrincipalId.value]"
+          },
+          "scannerPrincipalId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.scannerIdentityPrincipalId.value]"
+          },
+          "webIdentityName": {
+            "value": "[variables('names').webIdentity]"
+          },
+          "scannerIdentityName": {
+            "value": "[variables('names').scannerIdentity]"
+          },
+          "keyVaultName": {
+            "value": "[variables('names').keyVault]"
+          },
+          "storageAccountName": {
+            "value": "[variables('names').storageAccount]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.46.1.21595",
+              "templateHash": "8066226089579634622"
+            },
+            "description": "Every Azure role assignment this deployment involves, in one place, so that \"what does Lantern get\npermission to do\" is one file rather than a property scattered across five.\n\nFOUR RULES, all of them mechanically checked by tests/Lantern.Deployment.Tests:\n\n  1. EXACT PRINCIPAL. Every assignment names a principalId that arrives as a parameter carrying one\n     specific managed identity\\'s object id. Never a group, never a wildcard, never a principal the\n     template discovered.\n  2. EXACT SCOPE. Every assignment is an extension resource on ONE named resource. There is no\n     resource-group-scoped or subscription-scoped assignment here, because the difference between\n     \"this identity may read this vault\" and \"this identity may read this resource group\" is the\n     whole of least privilege.\n  3. EXACT BUILT-IN ROLE DEFINITIONS, BOUND IN THE SIGNED ARTIFACT. Each of the six assignments names\n     one specific published built-in role GUID, written into this template as a variable. There is\n     NO role-definition parameter, which means there is no reviewed parameter file, no operator and\n     no caller that can widen or substitute a runtime role: the only way to change what a runtime\n     identity may do is to edit this file, recompile the template, and re-sign the release manifest\n     that binds it by digest.\n\n     THIS REPLACED FIVE UNCONSTRAINED PARAMETERS (M2 task 2.11). Until then each role definition was\n     a required parameter, on the stated ground that DISC-035 was open and hard-coding a GUID would\n     be claiming a matrix nobody had validated. That reasoning was right at the time and is now\n     spent: task 2.11 selected each role, evidenced it against Microsoft\\'s published definition, and\n     recorded it in a machine-checked contract (deploy/authority/authority-matrix.json). A parameter\n     that could accept any GUID at all is a wider authority surface than the matrix it was waiting\n     for, so the parameters are gone.\n\n     WHAT IS STILL NOT CLAIMED: that any of these roles has been OBSERVED to work. Nothing in this\n     repository has authenticated to Azure. DISC-035 stays open for that live proof, and for the\n     temporary-elevation handoff that creates these assignments in the first place.\n  4. RUNTIME ONLY. These are the grants the two RUNNING roles need. Installer and bootstrap\n     authority - who may create resources, who may write role assignments, who may consent to Graph\n     permissions - is a DIFFERENT question with different principals, and it is not represented here\n     at all. Nothing in this file supports a claim about what an installer needs.\n\nSQL IS ABSENT ON PURPOSE. Neither runtime identity gets an Azure RBAC assignment on the SQL server\nor the database. The identities become contained database users authenticated through Entra\n(ENV-3 section 8.1: \"database-contained Entra principals for SQL rather than Azure Contributor\"), so\ngranting them a control-plane role over SQL would give them more than they need and still not give\nthem what they need.\n\nTWO MODES, NEITHER DEFAULT. roleAssignmentMode is required. Under \\'InTemplate\\' the assignments are\ncreated by this deployment, which needs an operator holding role-assignment authority. Under\n\\'DeclareOnly\\' nothing is created and the plan below is emitted for a separate access administrator\nto execute and for the deployment engine to verify independently - Q3\\'s split-administrator shape.\nThe declared plan is identical either way, which is what makes independent verification possible.\n"
+          },
+          "parameters": {
+            "roleAssignmentMode": {
+              "type": "string",
+              "allowedValues": [
+                "InTemplate",
+                "DeclareOnly"
+              ],
+              "metadata": {
+                "description": "Whether to create the assignments or only declare them."
+              }
+            },
+            "webPrincipalId": {
+              "type": "string",
+              "metadata": {
+                "description": "Object id of the web role's managed identity. The principal an assignment grants to."
+              }
+            },
+            "scannerPrincipalId": {
+              "type": "string",
+              "metadata": {
+                "description": "Object id of the scanner role's managed identity."
+              }
+            },
+            "webIdentityName": {
+              "type": "string",
+              "metadata": {
+                "description": "NAME of the web identity - not its resource id, and not its principal id. Assignments are NAMED from\nit, and that requires a value known before anything is deployed: an assignment name has to be stable\nacross re-runs for the deployment to be idempotent (Q5), and it has to be computable from the\nparameters alone or a plan preview cannot show what the deployment would create. A principal object\nid fails both tests, because it does not exist until the identity does.\n"
+              }
+            },
+            "scannerIdentityName": {
+              "type": "string",
+              "metadata": {
+                "description": "Name of the scanner identity, for the same reason."
+              }
+            },
+            "keyVaultName": {
+              "type": "string",
+              "metadata": {
+                "description": "Name of the Key Vault the runtime identities read credentials from."
+              }
+            },
+            "storageAccountName": {
+              "type": "string",
+              "metadata": {
+                "description": "Name of the storage account holding the queue and the blob containers."
+              }
+            }
+          },
+          "variables": {
+            "keyVaultSecretsUserRoleDefinitionId": "4633458b-17de-408a-b874-0445c86b69e6",
+            "storageQueueDataMessageSenderRoleDefinitionId": "c6a89b2d-59bc-44d0-9896-0f6e12d7b80a",
+            "storageQueueDataMessageProcessorRoleDefinitionId": "8a0f0c08-91a1-4084-bc3d-661d67233fed",
+            "storageBlobDataContributorRoleDefinitionId": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+            "createAssignments": "[equals(parameters('roleAssignmentMode'), 'InTemplate')]",
+            "runtimeAssignments": [
+              {
+                "key": "web-keyvault",
+                "principal": "web",
+                "principalId": "[parameters('webPrincipalId')]",
+                "identityResourceId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('webIdentityName'))]",
+                "roleDefinitionId": "[variables('keyVaultSecretsUserRoleDefinitionId')]",
+                "scopeResourceId": "[resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName'))]",
+                "reason": "The web role reads the sign-in application credential from the vault at startup."
+              },
+              {
+                "key": "scanner-keyvault",
+                "principal": "scanner",
+                "principalId": "[parameters('scannerPrincipalId')]",
+                "identityResourceId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('scannerIdentityName'))]",
+                "roleDefinitionId": "[variables('keyVaultSecretsUserRoleDefinitionId')]",
+                "scopeResourceId": "[resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName'))]",
+                "reason": "The scanner reads the discovery application credential from the vault at startup."
+              },
+              {
+                "key": "web-queue",
+                "principal": "web",
+                "principalId": "[parameters('webPrincipalId')]",
+                "identityResourceId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('webIdentityName'))]",
+                "roleDefinitionId": "[variables('storageQueueDataMessageSenderRoleDefinitionId')]",
+                "scopeResourceId": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+                "reason": "The web role publishes the transient scan-wake signal after a request commits to SQL."
+              },
+              {
+                "key": "scanner-queue",
+                "principal": "scanner",
+                "principalId": "[parameters('scannerPrincipalId')]",
+                "identityResourceId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('scannerIdentityName'))]",
+                "roleDefinitionId": "[variables('storageQueueDataMessageProcessorRoleDefinitionId')]",
+                "scopeResourceId": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+                "reason": "The scanner receives and deletes the transient scan-wake signal. The signal grants no authority; the durable SQL claim decides whether a sweep runs."
+              },
+              {
+                "key": "web-blob",
+                "principal": "web",
+                "principalId": "[parameters('webPrincipalId')]",
+                "identityResourceId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('webIdentityName'))]",
+                "roleDefinitionId": "[variables('storageBlobDataContributorRoleDefinitionId')]",
+                "scopeResourceId": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+                "reason": "The web role reads and writes the referenced blob artifacts a SQL row points at - policy documents, reports, diagnostics bundles."
+              },
+              {
+                "key": "scanner-blob",
+                "principal": "scanner",
+                "principalId": "[parameters('scannerPrincipalId')]",
+                "identityResourceId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('scannerIdentityName'))]",
+                "roleDefinitionId": "[variables('storageBlobDataContributorRoleDefinitionId')]",
+                "scopeResourceId": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+                "reason": "The scanner writes the referenced snapshot and seed-document artifacts a SQL row points at."
+              }
+            ]
+          },
+          "resources": [
+            {
+              "condition": "[variables('createAssignments')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName'))]",
+              "name": "[guid(resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('webIdentityName')), variables('keyVaultSecretsUserRoleDefinitionId'))]",
+              "properties": {
+                "principalId": "[parameters('webPrincipalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('keyVaultSecretsUserRoleDefinitionId'))]",
+                "principalType": "ServicePrincipal"
+              }
+            },
+            {
+              "condition": "[variables('createAssignments')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName'))]",
+              "name": "[guid(resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('scannerIdentityName')), variables('keyVaultSecretsUserRoleDefinitionId'))]",
+              "properties": {
+                "principalId": "[parameters('scannerPrincipalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('keyVaultSecretsUserRoleDefinitionId'))]",
+                "principalType": "ServicePrincipal"
+              }
+            },
+            {
+              "condition": "[variables('createAssignments')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('webIdentityName')), variables('storageQueueDataMessageSenderRoleDefinitionId'))]",
+              "properties": {
+                "principalId": "[parameters('webPrincipalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('storageQueueDataMessageSenderRoleDefinitionId'))]",
+                "principalType": "ServicePrincipal"
+              }
+            },
+            {
+              "condition": "[variables('createAssignments')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('scannerIdentityName')), variables('storageQueueDataMessageProcessorRoleDefinitionId'))]",
+              "properties": {
+                "principalId": "[parameters('scannerPrincipalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('storageQueueDataMessageProcessorRoleDefinitionId'))]",
+                "principalType": "ServicePrincipal"
+              }
+            },
+            {
+              "condition": "[variables('createAssignments')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('webIdentityName')), variables('storageBlobDataContributorRoleDefinitionId'))]",
+              "properties": {
+                "principalId": "[parameters('webPrincipalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('storageBlobDataContributorRoleDefinitionId'))]",
+                "principalType": "ServicePrincipal"
+              }
+            },
+            {
+              "condition": "[variables('createAssignments')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('scannerIdentityName')), variables('storageBlobDataContributorRoleDefinitionId'))]",
+              "properties": {
+                "principalId": "[parameters('scannerPrincipalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('storageBlobDataContributorRoleDefinitionId'))]",
+                "principalType": "ServicePrincipal"
+              }
+            }
+          ],
+          "outputs": {
+            "roleAssignmentMode": {
+              "type": "string",
+              "metadata": {
+                "description": "Whether this deployment created the assignments, or only declared them for a separate access administrator."
+              },
+              "value": "[parameters('roleAssignmentMode')]"
+            },
+            "runtimeRoleAssignmentPlan": {
+              "type": "array",
+              "metadata": {
+                "description": "The exact runtime role-assignment plan: one entry per assignment, each naming the principal, its\nobject id, the role definition, the exact resource scope and why the runtime needs it. Non-secret by\nconstruction - object ids, resource ids and role definition ids are identifiers, not credentials.\nThis is what decision Q3 means by \"identify the exact principals and exact assignments before apply\"\nand by \"independently verify the resulting assignments\".\n"
+              },
+              "copy": {
+                "count": "[length(variables('runtimeAssignments'))]",
+                "input": {
+                  "key": "[variables('runtimeAssignments')[copyIndex()].key]",
+                  "principal": "[variables('runtimeAssignments')[copyIndex()].principal]",
+                  "principalId": "[variables('runtimeAssignments')[copyIndex()].principalId]",
+                  "principalType": "ServicePrincipal",
+                  "identityResourceId": "[variables('runtimeAssignments')[copyIndex()].identityResourceId]",
+                  "roleDefinitionId": "[variables('runtimeAssignments')[copyIndex()].roleDefinitionId]",
+                  "scopeResourceId": "[variables('runtimeAssignments')[copyIndex()].scopeResourceId]",
+                  "assignmentName": "[guid(variables('runtimeAssignments')[copyIndex()].scopeResourceId, variables('runtimeAssignments')[copyIndex()].identityResourceId, variables('runtimeAssignments')[copyIndex()].roleDefinitionId)]",
+                  "reason": "[variables('runtimeAssignments')[copyIndex()].reason]"
+                }
+              }
+            },
+            "notAssignedHere": {
+              "type": "array",
+              "metadata": {
+                "description": "What this template deliberately does NOT assign, so the absence is a statement rather than an\noversight. Each of these is either a different authority (installer, bootstrap, consent) or a grant\nthat belongs somewhere other than Azure RBAC.\n"
+              },
+              "value": [
+                "SQL: the runtime identities become contained database users authenticated through Entra, not Azure RBAC principals on the server or the database (ENV-3 section 8.1).",
+                "Installer and bootstrap authority: resource provisioning, Microsoft.Authorization/roleAssignments/write and Entra/Graph consent are separate authorities held by PEOPLE, not by these identities. They are classified in deploy/authority/authority-matrix.json (Contributor to provision; Role Based Access Control Administrator, temporarily and at these two named scopes, to create the assignments below; Privileged Role Administrator to consent). The role-assignment elevation is the ONE Lantern bootstrap elevation: temporary, separately attributed, explicitly removed and independently verified removed. The consent authority is NOT an elevation Lantern grants - it is a prerequisite the customer's own identity administration governs, exercised once, which Lantern never grants, removes or observes (decision N5). DISC-035 stays OPEN for LIVE proof: no role named anywhere has been exercised against a real subscription or directory.",
+                "Azure AI Foundry: the chat and embeddings deployments are customer-provided and may live outside this resource group. Their access grant is not part of the accepted topology for this task.",
+                "Log Analytics: the environment writes through a diagnostic setting created by this deployment, so neither runtime identity needs a workspace data role."
+              ]
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'lantern-data')]",
+        "[resourceId('Microsoft.Resources/deployments', 'lantern-identities')]"
+      ]
+    }
+  ],
+  "outputs": {
+    "declaredBinding": {
+      "type": "object",
+      "metadata": {
+        "description": "The deployment binding this plan was reviewed for, echoed back so an engine can compare it with what it was told to deploy."
+      },
+      "value": {
+        "deploymentId": "[parameters('deploymentId')]",
+        "protectedTenantId": "[parameters('protectedTenantId')]",
+        "azureDirectoryTenantId": "[parameters('protectedTenantId')]",
+        "expectedSubscriptionId": "[parameters('expectedSubscriptionId')]",
+        "expectedResourceGroupName": "[parameters('expectedResourceGroupName')]",
+        "environmentProfileId": "[parameters('environmentProfileId')]",
+        "environmentKind": "[parameters('environmentKind')]",
+        "topologyKind": "SameTenant",
+        "releaseVersion": "[parameters('releaseVersion')]"
+      }
+    },
+    "observedTarget": {
+      "type": "object",
+      "metadata": {
+        "description": "What ARM says this deployment actually landed on. Emitted beside the declared binding rather than\ncompared here, because a Bicep template has no assertion primitive: the comparison and the refusal\nbelong to the deployment engine (task 2.6), and stating both facts is what makes that refusal\npossible. This template never uses either value to DECIDE anything.\n"
+      },
+      "value": {
+        "subscriptionId": "[subscription().subscriptionId]",
+        "resourceGroupName": "[resourceGroup().name]",
+        "location": "[resourceGroup().location]"
+      }
+    },
+    "containerImage": {
+      "type": "string",
+      "metadata": {
+        "description": "The single digest-pinned image both roles run."
+      },
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-runtime'), '2025-04-01').outputs.containerImage.value]"
+    },
+    "deploymentOrigin": {
+      "type": "string",
+      "metadata": {
+        "description": "The web role's public HTTPS origin."
+      },
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-runtime'), '2025-04-01').outputs.deploymentOrigin.value]"
+    },
+    "resourceIds": {
+      "type": "object",
+      "metadata": {
+        "description": "Resource ids of everything this template provisions."
+      },
+      "value": {
+        "logAnalyticsWorkspace": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-observability'), '2025-04-01').outputs.workspaceResourceId.value]",
+        "containerAppsEnvironment": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-runtime'), '2025-04-01').outputs.environmentResourceId.value]",
+        "webApp": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-runtime'), '2025-04-01').outputs.webAppResourceId.value]",
+        "scannerApp": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-runtime'), '2025-04-01').outputs.scannerAppResourceId.value]",
+        "webIdentity": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.webIdentityResourceId.value]",
+        "scannerIdentity": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.scannerIdentityResourceId.value]",
+        "storageAccount": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-data'), '2025-04-01').outputs.storageAccountResourceId.value]",
+        "keyVault": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-data'), '2025-04-01').outputs.keyVaultResourceId.value]",
+        "sqlServer": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-data'), '2025-04-01').outputs.sqlServerResourceId.value]",
+        "sqlDatabase": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-data'), '2025-04-01').outputs.sqlDatabaseResourceId.value]"
+      }
+    },
+    "runtimePrincipals": {
+      "type": "object",
+      "metadata": {
+        "description": "The two runtime principals, named so an administrator can see exactly who is being granted anything."
+      },
+      "value": {
+        "web": {
+          "resourceId": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.webIdentityResourceId.value]",
+          "principalId": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.webIdentityPrincipalId.value]",
+          "clientId": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.webIdentityClientId.value]"
+        },
+        "scanner": {
+          "resourceId": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.scannerIdentityResourceId.value]",
+          "principalId": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.scannerIdentityPrincipalId.value]",
+          "clientId": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-identities'), '2025-04-01').outputs.scannerIdentityClientId.value]"
+        }
+      }
+    },
+    "roleAssignmentMode": {
+      "type": "string",
+      "metadata": {
+        "description": "Whether the runtime role assignments were created here or declared for a separate access administrator."
+      },
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-roles'), '2025-04-01').outputs.roleAssignmentMode.value]"
+    },
+    "runtimeRoleAssignmentPlan": {
+      "type": "array",
+      "metadata": {
+        "description": "The exact runtime role-assignment plan, for review before apply and independent verification after."
+      },
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-roles'), '2025-04-01').outputs.runtimeRoleAssignmentPlan.value]"
+    },
+    "notAssignedHere": {
+      "type": "array",
+      "metadata": {
+        "description": "Authorities and grants this template deliberately does not represent."
+      },
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-roles'), '2025-04-01').outputs.notAssignedHere.value]"
+    },
+    "stateTopology": {
+      "type": "object",
+      "metadata": {
+        "description": "The durable-state topology, stated so the plan itself records which store is authoritative."
+      },
+      "value": {
+        "durableAuthority": "Azure SQL — every durable product record, binding-scoped and fail-closed.",
+        "transientSignal": "[format('One Storage queue, {0}. Safe to lose and safe to duplicate; it grants no authority and never decides that a scan runs.', reference(resourceId('Microsoft.Resources/deployments', 'lantern-data'), '2025-04-01').outputs.scanWakeQueueName.value)]",
+        "referencedArtifacts": "Blob containers holding artifacts that tenant-bound SQL rows reference. Never an alternate source of truth and never enumerated to discover work.",
+        "blobContainers": "[reference(resourceId('Microsoft.Resources/deployments', 'lantern-data'), '2025-04-01').outputs.blobContainerNames.value]"
+      }
+    }
+  }
+}

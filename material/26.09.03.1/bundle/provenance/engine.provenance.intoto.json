@@ -1,0 +1,42 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "engine/lantern-deploy-engine",
+      "digest": {
+        "sha256": "2b4ca43376c1e323f268ff0faee7c0a6dbea56d39db348784aca2fd476780c37"
+      }
+    },
+    {
+      "name": "bicep/main.json",
+      "digest": {
+        "sha256": "e09803dc57962d58a0951210c0eb7ee0ba43591027f8fbd9e072d490334815d2"
+      }
+    },
+    {
+      "name": "sbom/engine.bom.cdx.json",
+      "digest": {
+        "sha256": "8df77756d2afeb6de3e92736cb618eda096e9ebdf1d5b21b890c45faa8ce3d28"
+      }
+    }
+  ],
+  "predicateType": "https://slsa.dev/provenance/v1",
+  "predicate": {
+    "buildDefinition": {
+      "buildType": "https://lantern-security.com/buildtypes/release-fixture/v1",
+      "externalParameters": {
+        "releaseVersion": "26.09.03.1",
+        "repository": "https://github.com/clarkdickens/lantern",
+        "sourceCommit": "9c88a8661998da3f4d791047f513e77362a72a33"
+      }
+    },
+    "runDetails": {
+      "builder": {
+        "id": "https://github.com/clarkdickens/lantern/tools/release/assemble-release.sh"
+      },
+      "metadata": {
+        "startedOn": "2026-09-03T00:00:00Z"
+      }
+    }
+  }
+}
