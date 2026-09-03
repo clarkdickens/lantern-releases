@@ -16,14 +16,25 @@
 # nothing in this package reads that repository.
 #
 # WHAT IS STILL NOT AUTHORIZED BY THIS PACKAGE. Installing these bytes. The release repository holds
-# bootstrap package version 2 at commit 12ebc33c68c2309703690af8175fcce5e8efeb83; THIS file is
-# version 3, and it IS NOT INSTALLED. Version 2's copy of this workflow cannot verify any release
-# Lantern can produce (DISC-114), so what is installed today refuses everything. Putting version 3
-# in place is a separately authorized push that this package does not perform and cannot perform.
+# bootstrap package version 3 at commit 2c26c69e0db3996c2d412ed1bb66787e6be72ba4, pushed 2026-09-01
+# and read back from the remote file by file; THIS file is version 4, and it IS NOT INSTALLED.
+# Version 4 changes NOTHING this workflow does — its only difference from version 3 is the status
+# prose in this header, which had gone stale. Putting it in place is a separately authorized push
+# that this package does not perform and cannot perform.
 #
-# NO RELEASE HAS EVER BEEN SIGNED. This workflow has never run, in any version. The key has produced
-# exactly one signature in its life — one disposable 32-byte nonce, by release-key-nonce-proof.yml,
-# run 33139959047 on 2026-08-28 — which is not a release manifest and can never become one.
+# ONE RELEASE MANIFEST HAS BEEN SIGNED, AND NOTHING HAS BEEN PUBLISHED. On 2026-09-03, run
+# 33714325432 — on the version 3 bytes, which are this file's behaviour unchanged — signed one
+# release manifest, for Lantern release 26.09.03.1 (M2 task 2.33). That is one signature over one
+# release manifest, and it is the only one. NOTHING HAS BEEN PUBLISHED: no release object, draft,
+# asset, tag or pointer exists in this repository, and no release.manifest.json has been assembled —
+# a detached signature is not a release. THIS WORKFLOW STILL PUBLISHES NOTHING; see WHAT IT CANNOT
+# DO below, which is unchanged. The key has also signed one disposable 32-byte nonce, by
+# release-key-nonce-proof.yml, run 33139959047 on 2026-08-28, which is not a release manifest and
+# can never become one.
+#
+# (This block read "NO RELEASE HAS EVER BEEN SIGNED. This workflow has never run, in any version."
+# through version 3. That was accurate when written and had gone stale; correcting it is the whole
+# of what version 4 is.)
 # ─────────────────────────────────────────────────────────────────────────────────────────────────
 #
 # WHAT IT DOES, IN ORDER, AND WHY THE ORDER IS THE CONTROL (decisions U2, U6, V5):
