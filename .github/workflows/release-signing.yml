@@ -15,12 +15,16 @@
 # docs/development/environment.md, and this comment reports them rather than re-measuring them —
 # nothing in this package reads that repository.
 #
-# WHAT IS STILL NOT AUTHORIZED BY THIS PACKAGE. Installing these bytes. The release repository holds
-# bootstrap package version 3 at commit 2c26c69e0db3996c2d412ed1bb66787e6be72ba4, pushed 2026-09-01
-# and read back from the remote file by file; THIS file is version 4, and it IS NOT INSTALLED.
-# Version 4 changes NOTHING this workflow does — its only difference from version 3 is the status
-# prose in this header, which had gone stale. Putting it in place is a separately authorized push
-# that this package does not perform and cannot perform.
+# WHAT IS STILL NOT AUTHORIZED BY THIS PACKAGE. Installing these bytes. THIS file is bootstrap
+# package version 4, whose only difference from version 3 is the status prose in this header:
+# version 4 changes NOTHING this workflow does. Putting any version in place is a separately
+# authorized push that this package does not perform and cannot perform.
+#
+# WHICH VERSION IS INSTALLED IS DELIBERATELY NOT STATED HERE. It is recorded in
+# docs/development/environment.md and in bootstrap-manifest.json's warning, beside the digests those
+# statements are about, and nowhere else. A second copy of a live fact is a second thing to go stale
+# — and a file that names its own installation state falsifies itself the moment it is installed,
+# which is exactly what version 4's first draft of this block did.
 #
 # ONE RELEASE MANIFEST HAS BEEN SIGNED, AND NOTHING HAS BEEN PUBLISHED. On 2026-09-03, run
 # 33714325432 — on the version 3 bytes, which are this file's behaviour unchanged — signed one
