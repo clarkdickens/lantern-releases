@@ -1,0 +1,10 @@
+{
+  "signingProcess": "lantern.release-signing/2",
+  "digestToSign": "sha256:d25d196b431438aa8f67eba12948f741613252b114e923fa80930e9c8484104c",
+  "manifestSchemaVersion": "lantern.release-manifest/2",
+  "releaseVersion": "26.09.06.1",
+  "signatureAlgorithm": "ES256",
+  "signingKeyId": "lantern-release-es256-2026",
+  "verificationPolicy": "lantern.release-verification/1",
+  "warning": "This document describes a signing operation. It contains no key material and must never be made to. The signature is computed over the separate canonical-manifest file, whose SHA-256 is stated above."
+}

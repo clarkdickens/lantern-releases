@@ -1,0 +1,55 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "engine/lantern-deploy-engine",
+      "digest": {
+        "sha256": "e7079c224ed396cdbafc44b94f99e43a0359ba02c34392f68f0da5eac42994e9"
+      }
+    },
+    {
+      "name": "bicep/main.json",
+      "digest": {
+        "sha256": "e09803dc57962d58a0951210c0eb7ee0ba43591027f8fbd9e072d490334815d2"
+      }
+    },
+    {
+      "name": "sbom/engine.bom.cdx.json",
+      "digest": {
+        "sha256": "f86db0cdc983510e8d45785b0e5053f7712ec9258cf2a9f042a621cfb848928b"
+      }
+    }
+  ],
+  "predicateType": "https://slsa.dev/provenance/v1",
+  "predicate": {
+    "buildDefinition": {
+      "buildType": "https://lantern-security.com/buildtypes/release-fixture/v1",
+      "externalParameters": {
+        "releaseVersion": "26.09.06.1",
+        "repository": "https://github.com/clarkdickens/lantern",
+        "sourceCommit": "113f9b06f06b977f641673293a34bd42cfa570e8"
+      },
+      "internalParameters": {
+        "producerImage": "mcr.microsoft.com/dotnet/sdk:10.0@sha256:e1ffd2a92ae84c1291bc1b6887501f8af98e6331e7af6d4c8d37168c5e87a64c",
+        "producerPlatform": "linux/amd64",
+        "sdkVersion": "10.0.400",
+        "runtimeIdentifier": "linux-x64",
+        "architecture": "x86_64",
+        "kernel": "Linux",
+        "osId": "ubuntu",
+        "osVersionId": "24.04",
+        "locale": "C.UTF-8",
+        "timezone": "UTC",
+        "workdir": "/lantern/src"
+      }
+    },
+    "runDetails": {
+      "builder": {
+        "id": "https://github.com/clarkdickens/lantern/tools/release/assemble-release.sh"
+      },
+      "metadata": {
+        "startedOn": "2026-09-06T12:00:00Z"
+      }
+    }
+  }
+}
